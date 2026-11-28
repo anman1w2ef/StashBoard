@@ -1,102 +1,46 @@
 # StashBoard
 
-When you store lots of guns in Safehouse Progression, gun racks take up space, and all the data they load makes the game heavier. StashBoard solves that.
-An inventory system inspired by H3VR2 and Escape from Tarkov. Vanilla and modded items alike come back exactly as you stored them.
+Grid stash board for H3VR, inspired by H3VR2 and Escape from Tarkov. Open it from the wrist menu and keep guns, magazines, ammo stacks, bags and gear in cells; they come back exactly as you put them away (attachments, loaded rounds, folded stocks).
 
-![StashBoard](https://i.imgur.com/lrGad4Q.png)
+- Download / install: [Thunderstore](https://thunderstore.io/c/h3vr/p/AnNmann_1w2ef/StashBoard/) (use a mod manager such as Gale or r2modman)
+- Usage: see the Thunderstore page
+- Video: https://youtu.be/QU38dE35IAU
 
-## ▶ [Watch the video](https://youtu.be/QU38dE35IAU)
+## Repository
 
-## How it works
+- `src/`: the plugin's source
+- `package/`: the Thunderstore package files (manifest, icon, README, changelog)
+- [CHANGELOG.md](CHANGELOG.md)
 
-- Each page is stored and loaded the way the game saves and loads a scene. Items on pages you do not open are not spawned, so your PC does not work for guns you are not looking at.
-- An item is measured before it is stored, and gets the cells its size needs. A gun with its stock extended takes more room.
-- Your stash is split into pages, and pages are grouped into page sets. Add and remove both as you like.
-- The board is also restored with scene saves.
+The source here starts with version 1.1.0. Earlier versions (1.0.0, 1.0.1) are available as binaries only, on Thunderstore and under Releases.
 
-## Getting started
+## Building
 
-- **Back up your game saves before you start.** Once you use the board, back up its stash file too (see Data).
-- Wrist menu → **Custom Buttons** → **Stash Board**
-- Hold an item over the grid and let go to store it. Grab it, or point at it and grip, to take it out.
-- Change and add pages from the bar on top.
+StashBoard is a BepInEx 5 plugin built against .NET Framework 3.5 (Unity 5.6), with Mono `mcs`:
 
-## Features
+```
+mcs -target:library -nostdlib -optimize+ -langversion:7
+    -r:mscorlib.dll -r:System.dll -r:System.Core.dll -r:UnityEngine.dll -r:Assembly-CSharp.dll
+    -r:BepInEx.dll -r:0Harmony.dll -r:Sodalite.dll
+    -out:StashBoard.dll src/*.cs
+```
 
-- Change the number of columns and rows, and the size of the whole board: a wall full of guns, or many items in a small space.
-- A table under the board, with adjustable size and position.
-- Choose how many rounds one cell holds.
-- Speed-ups such as preloading, adjustable to your PC.
-- Items keep their state: attachments, loaded magazines and chambered rounds, folded stocks, bag and rig contents.
-- Sizes and stack limits are set automatically, for modded guns and ammo too.
-- The card of each item shows its name (top right), caliber (bottom left), and rounds: in a stack, or loaded and capacity like `1+17` (bottom right).
+- `mscorlib.dll`, `System*.dll`, `UnityEngine.dll`, `Assembly-CSharp.dll`: from `H3VR/h3vr_Data/Managed`
+- `BepInEx.dll`, `0Harmony.dll`: from your BepInEx install (`BepInEx/core`)
+- `Sodalite.dll`: from the [Sodalite](https://thunderstore.io/c/h3vr/p/nrgill28/Sodalite/) package
 
-## Controls
+These assemblies are not included in this repository.
 
-- The wide panel on top shows the name of what you point at, loading progress and more.
-- Move the board by grabbing the bars on its left, right and bottom, and at the table's left end. Side bars: up / down. Bottom bar: left / right. Table bar: toward / away from you.
-- Grab the knob in the middle of a bar to turn the board. Side knobs: tilt. Bottom knob: turn left / right.
-- Clear boxes at the table's corners: table height.
-- Three buttons at the top right: fold the side panel, reset the tilt, lock moving and turning.
-- The bar on top: change, add and remove pages, and **CLOSE**.
-- Gear button (top right): settings. Left of it: choose the page set.
-- Trash bin (bottom right): let go of an item over it to delete it. **TRASH MODE**: while on, point at an item and pull the trigger to delete it.
+To make the Thunderstore package, zip `StashBoard.dll` with the files in `package/` and `LICENSE`.
 
-## Settings
+## Contact
 
-Everything can be set on the in-game panel (gear button). Every setting has a **(?)**: point at it to see what it does.
-
-### SET OPTIONS (each page set has its own)
-
-- **SIZE**: columns, rows and board size.
-- **TABLE**: show or hide the table, its length, depth, height and distance.
-- **AMMO**: how many rounds one cell holds.
-  - **H3VR**: as many as you can hold in your hand (5.56x45mm: 11)
-  - **EFT LIKE**: per caliber (5.56x45mm: 80, 9x19mm: 100, 12 gauge: 25 ...)
-  - **ALL 999**: 999 of anything
-
-### MANAGE SETS
-
-- Add, delete, rename and reorder page sets.
-
-### PERFORMANCE (for all sets)
-
-The first time you open a page after starting the game, it takes a while. A page you have opened before opens much faster.
-
-- **PARALLEL**: how many items load at the same time. Pages with many items open faster, but the load comes all at once, so the game may freeze for a moment.
-- **PRELOAD**: loads pages you have not opened yet in the background, so they open faster when you go there. You choose the range. It may also load pages you never open, which uses memory for nothing. It pauses by itself while the PC is low on memory.
-- **MEMORY**: pages you leave stay ready, hidden, so going back shows them at once instead of loading them again. You choose how many.
-- **ICONS**: an item that is at least as heavy as **Icon from** and not loaded yet is not loaded. Its item spawner picture is shown instead. Point at it: trigger loads it, grip loads it into your hand. How heavy an item is gets measured while it is loaded on the board; until then, the size of its mod files is used.
-
-### DEBUG
-
-Shows data that helps you choose the settings above.
-
-- **Stats panel**: performance figures next to the board.
-- **MB on cards**: top left of each card, about how heavy the item is. It is an estimate, not exact.
-- **Detailed log**: writes more about this mod, such as item sizes, to the log. Turn it on when reporting a problem.
-
-## Warnings
-
-- **Yellow card**: the item, or one of its parts, is from a mod that is not installed. It is not loaded; point at it and the top panel says which mods are missing. Its data is kept, and it comes back once the mod is installed.
-- **Orange card**: the item could not be loaded (see the log).
-- **Red footprint** while placing: the item does not fit there. The top panel says why.
-- **PC MEMORY LOW** on the top panel: Windows is low on memory (RAM + page file), so preloading is paused. A bigger Windows page file helps.
-
-## Data
-
-- Your stash (stored items, pages, page sets and their settings) is in `C:\Users\<you>\AppData\LocalLow\RUST LTD\Hot Dogs Horseshoes and Hand Grenades\StashBoard\stash.json`. It is shared by all mod profiles. The save before the last one is `stash.json.bak` in the same folder.
-- Settings file: `BepInEx/config/anman.StashBoard.cfg` in each profile. It has the PERFORMANCE settings, where the board opens (`[Spawn]`), its colors (`[Color]`) and vibration (`[Haptics]`).
-
-## Performance notes
-
-- Modular guns and guns with many attachments are heavy: they need more memory and take longer to load. Items from 150 MB wait as icons by default (ICONS).
-- With Sirdoggy's ModulWorkshop Optimizer, modular guns are likely to take longer to load. It loads modular parts only when a gun is spawned, so the parts of the guns on a page are loaded when you open it. In return, the game starts faster and uses less RAM. Whether to use it is up to you.
+Bug reports and requests: [GitHub Issues](https://github.com/anman1w2ef/StashBoard/issues), or a DM on Discord: `annmann.`
 
 ## Made with Claude
 
 This mod, from the code to this README, was made entirely with Claude (Anthropic).
 
-## Contact
+## License
 
-For bug reports and requests, send me a DM on Discord: `annmann.`
+[MIT](LICENSE)
