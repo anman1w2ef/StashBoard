@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.1.0";
+		public const string Version = "1.1.1";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.1.0";
+		public const string VersionLabel = "1.1.1";
 
 		internal static ManualLogSource Log;
 		internal static StashStore Store;
@@ -40,6 +40,7 @@ namespace StashBoard
 		internal static ConfigEntry<bool> OnePerSet;
 		internal static ConfigEntry<bool> UseIcons;
 		internal static ConfigEntry<int> IconFromMB;
+		internal static ConfigEntry<bool> ModularIcons;
 		internal static ConfigEntry<bool> StatsPanel;
 		internal static ConfigEntry<bool> MBOnCards;
 		internal static ConfigEntry<bool> DetailedLog;
@@ -84,6 +85,7 @@ namespace StashBoard
 			OnePerSet = Config.Bind("Memory", "OnePerSet", true, "One per set: with Keep pages, the page you leave when you switch sets (where that set opens next time) also stays ready, not counted in Pages kept.");
 			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icon from up that are not in memory yet are shown as their item spawner picture. Point at one: trigger loads it, grip loads it into your hand.");
 			IconFromMB = Config.Bind("Icons", "IconFromMB", 150, "Icon from: from how many MB an item is shown as an icon (0 - 5000, steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown.");
+			ModularIcons = Config.Bind("Icons", "ModularIcons", false, "Modular guns as icons: Modular Workshop guns are shown as their item spawner picture until you trigger or grip them, whatever their size. With ModulWorkshop Optimizer their parts load when one appears, which can stop the game for seconds.");
 			StatsPanel = Config.Bind("Debug", "StatsPanel", false, "Stats panel: memory, loading and preload figures in a panel left of the board.");
 			MBOnCards = Config.Bind("Debug", "MBOnCards", false, "MB on cards: top left of each card, how heavy the whole item is and the memory added when it loaded (pages then load one item at a time).");
 			DetailedLog = Config.Bind("Debug", "DetailedLog", false, "Detailed log: writes more to the log (item sizes, a performance line every 30 s, stored parts, ammo, slow frames ...). Turn on when reporting a problem.");
@@ -126,6 +128,9 @@ namespace StashBoard
 			TryPatch(h, typeof(MagazinePatches), "B / Y on a magazine over the board ejects rounds as usual");
 			TryPatch(h, typeof(GrabLaserPatches), "The grab laser (B / Y) reaches the board's items only up to 3 m");
 			TryPatch(h, typeof(SceneSavePatches), "The board is not saved / loaded with scene saves");
+			TryPatch(h, typeof(MountFixPatches), "Attachments may land on the wrong mount when a gun's mounts differ from when it was stored");
+			try { MountFix.Apply(h); }
+			catch (Exception ex) { Log.LogError("Harmony patch MountFix failed (attachments may land on the wrong mount; a failed load is not cleaned up): " + ex); }
 
 			WristMenuAPI.Buttons.Add(new WristMenuButton("Stash Board", OnWristButton));
 			Log.LogInfo(PluginName + " " + VersionLabel + " loaded.");
@@ -177,11 +182,11 @@ namespace StashBoard
 		{
 			try
 			{
-				Board.Toggle();
+				Board.OpenNew();
 			}
 			catch (Exception ex)
 			{
-				Log.LogError("Board toggle failed: " + ex);
+				Log.LogError("Opening a board failed: " + ex);
 			}
 		}
 	}

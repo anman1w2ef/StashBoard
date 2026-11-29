@@ -11,6 +11,7 @@ namespace StashBoard
 	/// Keeps what the game's Vault format forgets:
 	/// - moving parts such as folding stocks (vanilla FVRFoldingStockXAxis / YAxis, and mod scripts with "Fold" in their name):
 	///   their own fields and the pose of the pieces they move;
+	/// - the rounds left in an M134 ammo box (MinigunBox counts them itself; the Vault format only keeps the 10 it shows);
 	/// - rounds held together as a stack (palmed rounds).
 	/// </summary>
 	public static class ItemState
@@ -33,6 +34,7 @@ namespace StashBoard
 		{
 			if (string.IsNullOrEmpty(n)) return false;
 			if (n == "MovableWeaponPart" || n == "MovableObjectPart" || n == "ShotgunMoveableStock" || n == "FlipSight" || n == "AR15HandleSightFlipper") return true;
+			if (n == "MinigunBox") return true; // only its round count (CaptureParts)
 			if (n.IndexOf("Folder", StringComparison.OrdinalIgnoreCase) >= 0) return false;
 			return n.IndexOf("Fold", StringComparison.OrdinalIgnoreCase) >= 0;
 		}
@@ -83,6 +85,16 @@ namespace StashBoard
 					if (mb == null) continue;
 					Type t = mb.GetType();
 					if (!IsMovingPart(t)) continue;
+					MinigunBox box = mb as MinigunBox;
+					if (box != null)
+					{
+						// M134 ammo box: only the rounds left (not the magazine's own fields)
+						PartState bs = new PartState { Path = RelPath(root.transform, mb.transform), Type = t.Name };
+						bs.Index = Array.IndexOf(mb.GetComponents(t), mb);
+						bs.Values.Add("i:NumBulletsLeft=" + box.NumBulletsLeft.ToString(Inv));
+						list.Add(bs);
+						continue;
+					}
 					PartState ps = new PartState { Path = RelPath(root.transform, mb.transform), Type = t.Name };
 					Component[] same = mb.GetComponents(t);
 					ps.Index = Array.IndexOf(same, mb);

@@ -29,8 +29,50 @@ namespace StashBoard
 		// if that saves one cell (SVD 123 cm -> 6 cells instead of 7).
 		public float LongShrinkPercent = 6f;
 		public int LongShrinkFromCells = 6;
-		// Magazines holding at least this many rounds (drums) take at least 2 cells along their longer side (0 = off).
+		// Magazines holding at least this many rounds take at least 2 cells along their longer side (0 = off).
 		public int DrumMinCapacity = 40;
+		// Magazine shapes, like Escape from Tarkov (1.1.1):
+		// a magazine whose thinnest side is at least DrumMinThickCm is a drum (a box or a twin drum too);
+		// drums holding at least BigDrumMinCapacity rounds take at least 2x2 (C-Mag, RPK and AKM drums, PPSh drum).
+		public float DrumMinThickCm = 5.5f;
+		public int BigDrumMinCapacity = 70;
+		// Other (stick) magazines take at least 3 cells along their long side when longer than LongMagCm, or when they hold
+		// at least LongMagMinCapacity rounds and are longer than LongMagCapCm (PMAG 40, RPK 45, MAG5-100, Saiga 10).
+		public float LongMagCm = 26.5f;
+		public int LongMagMinCapacity = 40;
+		public float LongMagCapCm = 22f; // 1.1.1-a5: 23.5 -> 22 (RPK 40 at 22.4 cm, AUG 42)
+		// 1.1.1a3. Not a long magazine when its face is narrower than LongMagMinShortCm (P90: a flat slab, 2 cells).
+		// Long magazines are 1 cell high up to LongMagOneHighCm (a curved RPK or Saiga 12 magazine is shown a little smaller).
+		public float LongMagMinShortCm = 7f;
+		public float LongMagOneHighCm = 23f;
+		// 1.1.1-a5. The "many rounds" way to a long magazine (LongMagMinCapacity, LongMagCapCm) only for magazines
+		// thinner than this (RPK 40, AUG 42; the thick 60-round MAG5-60 and 6L31 stay 2 cells).
+		public float LongMagCapMaxThickCm = 4f;
+		// 1.1.1-a5. A magazine at least TwoCellsFromCm long that holds at least TwoCellsMinCapacity rounds, or whose
+		// shorter side is at least TwoCellsMinShortCm, takes 2 cells (20-round SR-25 / FAL / SCAR-H / G3 / SVD / VAL,
+		// SCAR-L 30, MP7 30, Saiga 5, .50 BMG magazines).
+		public float TwoCellsFromCm = 14.7f;
+		public int TwoCellsMinCapacity = 20;
+		public float TwoCellsMinShortCm = 12f;
+		// 1.1.1-a5. Drums with fewer rounds than a large drum (not for big rounds, not round ones) are 1 cell high
+		// up to this height, shown a little smaller (G3 X50, MP18).
+		public float DrumOneHighCm = 23f;
+		// Round / pan magazines (DP28, Lewis, American-180, KP/-31, Thompson 50): at least RoundMagMinCapacity rounds,
+		// longer side at least RoundMagMinLongCm, shorter side at least RoundMagMinRatio of the longer one -> 2x2.
+		public int RoundMagMinCapacity = 40;
+		public float RoundMagMinLongCm = 14.5f;
+		public float RoundMagMinRatio = 0.88f;
+		public float RoundMagMaxThickCm = 8f; // 1.1.1-a5: flat pans only (the thick G3 X50 drum is not one)
+		// Drums for big rounds (shotgun shells, grenades: AA-12, USAS, Saiga 20, QLB-06, Mk 19): a drum holding at most
+		// BigRoundMaxCapacity rounds whose shorter side is at least BigRoundMinShortCm -> 2 cells high.
+		public int BigRoundMaxCapacity = 20;
+		public float BigRoundMinShortCm = 14.5f;
+		public float BigRoundMinThickCm = 7f; // 1.1.1-a5: not the flat M82 speed magazine
+		// Short magazines with many rounds (MP5 100, Mac-11 / Cobray / Uzi 72): at least StubbyMinCapacity rounds and
+		// StubbyMinLongCm - StubbyMaxLongCm long -> 2x2 (not a long magazine).
+		public int StubbyMinCapacity = 70;
+		public float StubbyMinLongCm = 15f;
+		public float StubbyMaxLongCm = 28f;
 		// Shorter side over MinShortCm[i] centimeters -> at least i+2 cells (only items at least ShortMinFromLongCells long). Empty by default.
 		public List<float> MinShortCm = new List<float>();
 		public int ShortMinFromLongCells = 3;
@@ -84,10 +126,18 @@ namespace StashBoard
 	{
 		public const int CurrentFormat = 9;
 		// Bumped when the default sizing changes: stored items are measured again once, without keeping their old footprint
-		public const int RulesRevision = 3;
+		public const int RulesRevision = 6;
 
 		private SizeRuleFile _file;
 		private readonly Dictionary<string, SizeOverride> _overrides = new Dictionary<string, SizeOverride>();
+
+		// Built-in fixed sizes (longer side, shorter side) for items the rules above size differently than wanted.
+		// The Overrides in sizes.json still win.
+		private static readonly Dictionary<string, int[]> BuiltInFixed = new Dictionary<string, int[]>
+		{
+			{ "MagazineCBJMSDrum", new[] { 2, 1 } },  // 100-round twin drum: same as the C-Mag but shorter, 1x2
+			{ "Volks_BeowulfMag_DrumCBeta", new[] { 2, 2 } }, // Beta C-Mag 40 (.50 Beowulf): like the Glock 50 drum in size, but 2x2
+		};
 
 		public bool ModelMode { get { return !string.Equals(_file.Mode, "Category", StringComparison.OrdinalIgnoreCase); } }
 
@@ -209,14 +259,15 @@ namespace StashBoard
 
 		/// <summary>
 		/// Model mode. a / b = the item's longest and middle side (meters): its size when its thinnest side faces you,
-		/// so the footprint does not change with the direction it is placed in. longAlongX = the long side lies along the board's X.
-		/// magCapacity = rounds a magazine holds (0 = not a magazine). cell = cell size, edge = space lost around each card.
-		/// Returns cells along X (w) and along Y (h).
+		/// so the footprint does not change with the direction it is placed in. c = its thinnest side. longAlongX = the long
+		/// side lies along the board's X. magCapacity = rounds a magazine holds (0 = not a magazine). cell = cell size,
+		/// edge = space lost around each card. Returns cells along X (w) and along Y (h).
 		/// </summary>
-		public void GetFootprint(FVRObject obj, float a, float b, bool longAlongX, int magCapacity, bool gun, float cell, float edge, out int w, out int h, out string source)
+		public void GetFootprint(FVRObject obj, float a, float b, float c, bool longAlongX, int magCapacity, bool gun, float cell, float edge, out int w, out int h, out string source)
 		{
 			float longCm = Mathf.Max(a, b) * 100f;
 			float shortCm = Mathf.Min(a, b) * 100f;
+			float thinCm = c * 100f;
 			int longCells, shortCells;
 			SizeOverride o;
 			source = Mathf.RoundToInt(longCm * 10f) + " x " + Mathf.RoundToInt(shortCm * 10f) + " mm";
@@ -225,6 +276,14 @@ namespace StashBoard
 				longCells = Mathf.Max(1, Mathf.Max(o.W, o.H));
 				shortCells = Mathf.Max(1, Mathf.Min(o.W, o.H));
 				source += " (fixed)";
+			}
+			else if (obj != null && obj.ItemID != null && BuiltInFixed.ContainsKey(obj.ItemID))
+			{
+				int[] f = BuiltInFixed[obj.ItemID];
+				longCells = f[0];
+				shortCells = f[1];
+				source += " (fixed: built-in list)";
+				if (magCapacity > 0) source += ", " + Mathf.RoundToInt(thinCm * 10f) + " mm thick, " + magCapacity + " rounds";
 			}
 			else
 			{
@@ -240,10 +299,73 @@ namespace StashBoard
 					}
 				}
 				if (_file.DrumMinCapacity > 0 && magCapacity >= _file.DrumMinCapacity) longCells = Mathf.Max(longCells, 2);
+				bool mag = magCapacity > 0;
+				bool drum = mag && _file.DrumMinThickCm > 0f && thinCm >= _file.DrumMinThickCm;
+				bool bigDrum = drum && _file.BigDrumMinCapacity > 0 && magCapacity >= _file.BigDrumMinCapacity;
+				bool round = mag && _file.RoundMagMinCapacity > 0 && magCapacity >= _file.RoundMagMinCapacity
+					&& longCm >= _file.RoundMagMinLongCm && longCm > 0f && shortCm / longCm >= _file.RoundMagMinRatio
+					&& (_file.RoundMagMaxThickCm <= 0f || thinCm <= _file.RoundMagMaxThickCm);
+				bool bigRounds = drum && _file.BigRoundMaxCapacity > 0 && magCapacity <= _file.BigRoundMaxCapacity && shortCm >= _file.BigRoundMinShortCm
+					&& thinCm >= _file.BigRoundMinThickCm;
+				bool stubby = mag && _file.StubbyMinCapacity > 0 && magCapacity >= _file.StubbyMinCapacity
+					&& longCm >= _file.StubbyMinLongCm && longCm <= _file.StubbyMaxLongCm;
+				bool slim = mag && _file.LongMagMinShortCm > 0f && shortCm < _file.LongMagMinShortCm;
+				bool longShape = mag && !drum && ((_file.LongMagCm > 0f && longCm > _file.LongMagCm)
+					|| (_file.LongMagMinCapacity > 0 && magCapacity >= _file.LongMagMinCapacity && longCm > _file.LongMagCapCm
+						&& (_file.LongMagCapMaxThickCm <= 0f || thinCm < _file.LongMagCapMaxThickCm)));
+				bool longMag = longShape && !round && !stubby && !slim;
+				if (longMag)
+				{
+					if (longCells < 3) source += " (long magazine)";
+					longCells = Mathf.Max(longCells, 3);
+				}
+				else if (longShape && slim) source += " (slim: not a long magazine)";
+				if (bigDrum)
+				{
+					longCells = Mathf.Max(longCells, 2);
+					source += " (large drum)";
+				}
+				else if (drum) source += " (drum)";
+				if (mag) source += ", " + Mathf.RoundToInt(thinCm * 10f) + " mm thick, " + magCapacity + " rounds";
+				if (mag && longCells < 2 && _file.TwoCellsFromCm > 0f && longCm >= _file.TwoCellsFromCm
+					&& ((_file.TwoCellsMinCapacity > 0 && magCapacity >= _file.TwoCellsMinCapacity) || (_file.TwoCellsMinShortCm > 0f && shortCm >= _file.TwoCellsMinShortCm)))
+				{
+					longCells = 2;
+					source += " (2 cells long)";
+				}
 				if (gun && _file.GunMinLongCm > 0f && longCm > _file.GunMinLongCm && shortCm > _file.GunMinShortCm && longCm * shortCm > _file.GunMinAreaCm2)
 					longCells = Mathf.Max(longCells, 2);
 				shortCells = Mathf.Min(longCells, CellsFor(shortCm, cell * 100f, edge * 100f, _file.ShortSlackCm,
 					longCells >= Mathf.Max(1, _file.ShortMinFromLongCells) ? _file.MinShortCm : null));
+				if (longMag && shortCells > 1 && _file.LongMagOneHighCm > 0f && shortCm <= _file.LongMagOneHighCm)
+				{
+					shortCells = 1;
+					source += " (1 cell high, shown a little smaller)";
+				}
+				if (drum && !bigDrum && !bigRounds && !round && shortCells > 1 && _file.DrumOneHighCm > 0f && shortCm <= _file.DrumOneHighCm)
+				{
+					shortCells = 1;
+					source += " (1 cell high, shown a little smaller)";
+				}
+				if (bigDrum) shortCells = Mathf.Max(shortCells, 2);
+				if (round)
+				{
+					longCells = Mathf.Max(longCells, 2);
+					shortCells = Mathf.Max(shortCells, 2);
+					source += " (round)";
+				}
+				if (bigRounds)
+				{
+					shortCells = Mathf.Max(shortCells, 2);
+					longCells = Mathf.Max(longCells, shortCells);
+					source += " (big rounds)";
+				}
+				if (stubby)
+				{
+					longCells = Mathf.Max(longCells, 2);
+					shortCells = Mathf.Max(shortCells, 2);
+					source += " (many rounds, short)";
+				}
 			}
 			w = longAlongX ? longCells : shortCells;
 			h = longAlongX ? shortCells : longCells;

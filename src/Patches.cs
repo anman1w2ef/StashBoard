@@ -42,7 +42,7 @@ namespace StashBoard
 			try
 			{
 				Board.CancelPendingOpen(); // a board waiting to be opened from a save belongs to the scene being left
-				if (Board.Current != null) Board.Current.CloseBoard();
+				Board.CloseAll();
 			}
 			catch (Exception ex)
 			{
@@ -71,8 +71,13 @@ namespace StashBoard
 			int r = 0;
 			try
 			{
-				if (Board.Current == null || hand == null) return true;
-				r = Board.Current.TryInsertHeldRound(__instance, hand);
+				if (hand == null) return true;
+				foreach (Board b in Board.All)
+				{
+					if (b == null || !b.IsOpen) continue;
+					r = b.TryInsertHeldRound(__instance, hand);
+					if (r != 0) break;
+				}
 			}
 			catch (Exception ex)
 			{
@@ -109,9 +114,10 @@ namespace StashBoard
 		{
 			try
 			{
-				if (Board.Current == null || DumpFlag == null || __instance == null) return;
+				if (DumpFlag == null || __instance == null) return;
 				if (__instance.ProxyRounds == null || __instance.ProxyRounds.Count == 0) return;
-				if (Board.Current.KeepStackOnRelease(__instance)) DumpFlag.SetValue(__instance, false);
+				foreach (Board b in Board.All)
+					if (b != null && b.IsOpen && b.KeepStackOnRelease(__instance)) { DumpFlag.SetValue(__instance, false); break; }
 			}
 			catch (Exception ex)
 			{
@@ -133,8 +139,11 @@ namespace StashBoard
 			__state = 0;
 			try
 			{
-				if (Board.Current == null || hand == null) return;
-				if (!Board.Current.TryUnloadRound(__instance, hand)) return;
+				if (hand == null) return;
+				bool used = false;
+				foreach (Board b in Board.All)
+					if (b != null && b.IsOpen && b.TryUnloadRound(__instance, hand)) { used = true; break; }
+				if (!used) return;
 				// Hide this press from the game's own code for this call (restored right after)
 				if (hand.Input.BYButtonDown) __state |= 1;
 				if (hand.Input.TouchpadDown) __state |= 2;
@@ -213,8 +222,7 @@ namespace StashBoard
 		public static bool AfterGrabCast(bool hit, FVRViveHand hand)
 		{
 			if (hit || hand == null) return hit;
-			Board b = Board.Current;
-			if (b == null) return false;
+			if (Board.All.Count == 0) return false;
 			try
 			{
 				if (!_grabHitLooked)
@@ -228,7 +236,7 @@ namespace StashBoard
 				Vector3 dir = hand.Input.OneEuroPointRotation * Vector3.forward;
 				RaycastHit far;
 				if (!Physics.Raycast(origin, dir, out far, Board.FarReach, hand.GrabLaserMask, QueryTriggerInteraction.Collide)) return false;
-				if (!b.IsShownItem(far.collider)) return false;
+				if (!Board.IsShownItemAnywhere(far.collider)) return false;
 				_grabHit.SetValue(hand, far);
 				return true;
 			}
@@ -252,7 +260,9 @@ namespace StashBoard
 		{
 			try
 			{
-				if (file != null && Board.Current != null) Board.Current.AddSaveMarker(file);
+				if (file != null)
+					foreach (Board b in Board.All)
+						if (b != null && b.IsOpen) b.AddSaveMarker(file);
 			}
 			catch (Exception ex)
 			{
