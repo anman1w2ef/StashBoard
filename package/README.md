@@ -17,18 +17,20 @@ An inventory system inspired by H3VR2 and Escape from Tarkov. Vanilla and modded
 ## Getting started
 
 - **Back up your game saves before you start.** Once you use the board, back up its stash file too (see Data).
-- Wrist menu → **Custom Buttons** → **Stash Board**
+- Wrist menu → **Custom Buttons** → **Stash Board**. Each press opens another board.
 - Hold an item over the grid and let go to store it. Grab it, or point at it and grip, to take it out.
 - Change and add pages from the bar on top.
 
 ## Features
 
 - Change the number of columns and rows, and the size of the whole board: a wall full of guns, or many items in a small space.
-- A table under the board, with adjustable size and position.
+- A table under the board, with adjustable size and position. Items lying on it move with it.
+- More than one board at a time.
 - Choose how many rounds one cell holds.
 - Speed-ups such as preloading, adjustable to your PC.
 - Items keep their state: attachments, loaded magazines and chambered rounds, folded stocks, bag and rig contents.
-- Sizes and stack limits are set automatically, for modded guns and ammo too.
+- Sizes and stack limits are set automatically, for modded guns and ammo too. Magazines are sized like in Escape from Tarkov: drums 1x2 or 2x2, long magazines 1x3.
+- Modular Workshop guns come back with every attachment on the mount it was stored on, even when the gun's list of mounts has changed since (Modular Workshop 1.3, Universal Muzzle Attachment Point).
 - The card of each item shows its name (top right), caliber (bottom left), and rounds: in a stack, or loaded and capacity like `1+17` (bottom right).
 
 ## Controls
@@ -38,7 +40,8 @@ An inventory system inspired by H3VR2 and Escape from Tarkov. Vanilla and modded
 - Grab the knob in the middle of a bar to turn the board. Side knobs: tilt. Bottom knob: turn left / right.
 - Clear boxes at the table's corners: table height.
 - Three buttons at the top right: fold the side panel, reset the tilt, lock moving and turning.
-- The bar on top: change, add and remove pages, and **CLOSE**.
+- The bar on top: change, add and remove pages, and **CLOSE** (closes this board).
+- You can open more than one board: each press of the wrist button opens another. When the same page is open on two boards, its items show as icons on the other board; trigger or grip one to use the page on this board.
 - Gear button (top right): settings. Left of it: choose the page set.
 - Trash bin (bottom right): let go of an item over it to delete it. **TRASH MODE**: while on, point at an item and pull the trigger to delete it.
 
@@ -66,7 +69,7 @@ The first time you open a page after starting the game, it takes a while. A page
 - **PARALLEL**: how many items load at the same time. Pages with many items open faster, but the load comes all at once, so the game may freeze for a moment.
 - **PRELOAD**: loads pages you have not opened yet in the background, so they open faster when you go there. You choose the range. It may also load pages you never open, which uses memory for nothing. It pauses by itself while the PC is low on memory.
 - **MEMORY**: pages you leave stay ready, hidden, so going back shows them at once instead of loading them again. You choose how many.
-- **ICONS**: an item that is at least as heavy as **Icon from** and not loaded yet is not loaded. Its item spawner picture is shown instead. Point at it: trigger loads it, grip loads it into your hand. How heavy an item is gets measured while it is loaded on the board; until then, the size of its mod files is used.
+- **ICONS**: an item that is at least as heavy as **Icon from** and not loaded yet is not loaded. Its item spawner picture is shown instead. Point at it: trigger loads it, grip loads it into your hand. How heavy an item is gets measured while it is loaded on the board; until then, the size of its mod files is used. You can also always show only Modular Workshop guns as icons: turn on **Modular as icons** (off by default).
 
 ### DEBUG
 
@@ -91,7 +94,7 @@ Shows data that helps you choose the settings above.
 ## Performance notes
 
 - Modular guns and guns with many attachments are heavy: they need more memory and take longer to load. Items from 150 MB wait as icons by default (ICONS).
-- With Sirdoggy's ModulWorkshop Optimizer, modular guns are likely to take longer to load. It loads modular parts only when a gun is spawned, so the parts of the guns on a page are loaded when you open it. In return, the game starts faster and uses less RAM. Whether to use it is up to you.
+- With Sirdoggy's ModulWorkshop Optimizer, modular guns are likely to take longer to load. It loads modular parts only when a gun is spawned, so the parts of the guns on a page are loaded when you open it. In return, the game starts faster and uses less RAM. Whether to use it is up to you. With it, **ICONS > Modular as icons** keeps modular guns from loading until you take one.
 
 ## Source
 
