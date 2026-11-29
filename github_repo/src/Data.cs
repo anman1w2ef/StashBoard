@@ -1,0 +1,125 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace StashBoard
+{
+	/// <summary>
+	/// Whole stash: page sets (Set1, Set2, ...), each a list of pages. Saved with UnityEngine.JsonUtility.
+	/// Version 1 files had only "Pages"; they are moved into the first set when loaded.
+	/// </summary>
+	[Serializable]
+	public class StashData
+	{
+		public int Version = 2;
+		public List<StashGroup> Groups = new List<StashGroup>();
+		public int CurrentGroup;
+		public bool PanelClosed; // the board's right-hand panel folded away (< / > button)
+		// Version 1 only (kept so old files can be read)
+		public List<StashPage> Pages = new List<StashPage>();
+	}
+
+	/// <summary>A page set, chosen from the drop-down list on the board.</summary>
+	[Serializable]
+	public class StashGroup
+	{
+		public string Name;
+		public int LastPage;
+		// Grid and board size of this set (0 in files of 1.0.x = from the profile's settings file; filled in once, see Fill)
+		public int Cols;
+		public int Rows;
+		public int ScalePercent;
+		// Table size of this set; length -1 = as long as the board (AUTO)
+		public int TableLengthCm;
+		public int TableDepthCm;
+		// Table on / off (1 = on, -1 = off), height (m, + = above the board's bottom edge) and
+		// distance in front of the board (m); the *Set flags say whether this set has its own value
+		public int TableOn;
+		public bool TableHeightSet;
+		public float TableHeight;
+		public bool TableForwardSet;
+		public float TableForward;
+		// Rounds per slot: 0 = H3VR (as many as can be palmed), 1 = EFT like (100)
+		public int AmmoMode;
+		public List<StashPage> Pages = new List<StashPage>();
+
+		/// <summary>A new set: the defaults, written into it.</summary>
+		public static StashGroup New(string name)
+		{
+			StashGroup g = new StashGroup { Name = name };
+			g.Fill(SetDefaults.Cols, SetDefaults.Rows, SetDefaults.ScalePercent, true, 0, SetDefaults.TableDepthCm, SetDefaults.TableDrop, SetDefaults.TableForward);
+			return g;
+		}
+
+		/// <summary>Values not set yet (0: 1.0.x took them from the profile's settings file) become this set's own. True if any did.</summary>
+		public bool Fill(int cols, int rows, int scale, bool tableOn, int tableLenCm, int tableDepthCm, float tableDrop, float tableForward)
+		{
+			bool changed = false;
+			if (Cols <= 0) { Cols = cols > 0 ? cols : SetDefaults.Cols; changed = true; }
+			if (Rows <= 0) { Rows = rows > 0 ? rows : SetDefaults.Rows; changed = true; }
+			if (ScalePercent <= 0) { ScalePercent = scale > 0 ? scale : SetDefaults.ScalePercent; changed = true; }
+			if (TableOn == 0) { TableOn = tableOn ? 1 : -1; changed = true; }
+			if (TableLengthCm == 0) { TableLengthCm = tableLenCm > 0 ? tableLenCm : -1; changed = true; } // -1 = as long as the board
+			if (TableDepthCm <= 0) { TableDepthCm = tableDepthCm > 0 ? tableDepthCm : SetDefaults.TableDepthCm; changed = true; }
+			if (!TableHeightSet) { TableHeightSet = true; TableHeight = -tableDrop; changed = true; }
+			if (!TableForwardSet) { TableForwardSet = true; TableForward = tableForward; changed = true; }
+			return changed;
+		}
+	}
+
+	/// <summary>What a new page set gets. The cell size is fixed: items are shown at real size in 20 cm cells.</summary>
+	internal static class SetDefaults
+	{
+		public const int Cols = 8, Rows = 6, ScalePercent = 100, TableDepthCm = 45;
+		public const float TableDrop = 0.14f, TableForward = 0.02f;
+		public const float CellMeters = 0.20f, FitMargin = 0.88f;
+	}
+
+	[Serializable]
+	public class StashPage
+	{
+		public List<StashEntry> Entries = new List<StashEntry>();
+	}
+
+	/// <summary>
+	/// One stored item. The item itself is kept as an H3VR VaultFile (the same format the game's
+	/// Vault / scene saves use), serialized to JSON, so attachments, magazines and rounds are kept.
+	/// </summary>
+	[Serializable]
+	public class StashEntry
+	{
+		public string Id;
+		// Footprint on the grid (top-left cell, size in cells, already rotated)
+		public int X;
+		public int Y;
+		public int W;
+		public int H;
+		// Rotation of the item relative to the board (snapped to 90 degree steps)
+		public Quaternion LocalRot = Quaternion.identity;
+		public string ItemID;
+		public string DisplayName;
+		public string VaultJson;
+		// Shown on the board only (filled in when the item is placed or shown). Older files do not have them.
+		public string Caliber;
+		public int Capacity;   // magazine / clip / speedloader: most rounds it takes (0 = none, or not read yet)
+		public float LongCm;   // measured size in the placed direction, longer side
+		public float ShortCm;  // shorter side
+		public int SizeRev;    // size rules its footprint was last measured with (older: measured again without keeping it)
+		public int ItemKB;     // the whole item's textures and models (KB), read while it was shown; 0 = not read yet
+		// Things the game's Vault format does not keep:
+		// rounds held together with this one ("ItemID|class"), like a palmed stack
+		public List<string> Proxies = new List<string>();
+		// state of moving parts such as folding stocks
+		public List<PartState> Parts = new List<PartState>();
+	}
+
+	/// <summary>Saved state of one moving part (a folding stock, ...): its fields and the pose of the pieces it moves.</summary>
+	[Serializable]
+	public class PartState
+	{
+		public string Path;   // from the item's root, "" = the root itself
+		public string Type;   // component type name
+		public int Index;     // n-th component of that type on that object
+		public List<string> Values = new List<string>(); // "kind:name=value"
+	}
+}
