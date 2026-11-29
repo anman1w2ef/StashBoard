@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.1
+
+- **Fixed: Modular Workshop guns (ModulAR2 and others) did not load correctly.** Their sights could end up on other rails and the muzzle device inside the handguard, or the gun dropped loose and the page stopped loading. Guns that were stored again while broken keep their parts where they were; take a new one from the spawner. Sorry to everyone whose guns came out broken.
+- More than one board: the wrist button opens a new board each time; **CLOSE** closes that board. A page open on another board is shown as icons there; trigger or grip one to use the page on this board.
+- Items lying on the table move with it (table height, moving or turning the board, and when another set's table takes its place).
+- Magazine sizes like Escape from Tarkov. Stored magazines are measured again once.
+  - Drums take 1x2, large drums (70 rounds or more) 2x2. Smaller drums are 1 cell high (G3 X50, MP18, CBJ-MS).
+  - Long magazines (PMAG 40, RPK 40 / 45, AUG 42, MAG5-100 ...) take 1x3 and are 1 cell high (a curved RPK or Saiga magazine is shown a little smaller). Slim ones such as the P90 magazine are not long magazines (1x2).
+  - Round and pan magazines (DP28, Lewis, American-180, KP/-31, Thompson 50) take 2x2; drums for shotgun shells and grenades (AA-12, USAS, Saiga 20, CAWS, QLB-06, Mk 19) are 2 cells high; short magazines with 70 rounds or more (MP5 100, Mac-11 / Cobray 72) take 2x2.
+  - Magazines from 14.7 cm long with 20 rounds or more (or 12 cm wide) take 2 cells (20-round SR-25, FAL, SCAR-H, G3, SVD, VAL; SCAR-L, MP7 30). The M82 speed magazine is 1x2; the Beta C-Mag 40 (.50 Beowulf) is 2x2.
+- M134 ammo boxes show and keep the rounds they have left (not 10).
+- New setting (PERFORMANCE > ICONS): **Modular as icons**, off by default. Modular Workshop guns wait as icons until you trigger or grip one.
+- Magazine cards take the magazine color even when a mod files the magazine as a firearm.
+- Fixed: if the game's loader stops with an error on an item, the half-built item is removed and its card shows the error, instead of the gun dropping out and the board waiting. The stored data is kept.
+- Fixed: the wrist menu and other menus (Modular Workshop) were washed out when they were in front of the board.
+- Fixed: an item that had not settled on the board when its page was left could be read again and saved (a gun still being built could be saved with parts in the wrong place).
+- Modular guns load one at a time, and an item still loading is never loaded a second time.
+
 ## 1.1.0
 
 - Faster pages: up to 8 items load at the same time (PERFORMANCE > PARALLEL).
