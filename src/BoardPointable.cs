@@ -16,6 +16,9 @@ namespace StashBoard
 
 		public override void OnPoint(FVRViveHand hand)
 		{
+			// On the grid while not used there (POINTER = HOLD B / Y, or the hand right at a grid): nothing happens, its beam is
+			// hidden after the hand's update (Board.AfterHandUpdate)
+			if (Board.GamePointerOff(hand, this)) return;
 			base.OnPoint(hand);
 			if (Owner != null) Owner.OnPointed(this, hand);
 		}

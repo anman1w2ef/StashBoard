@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+- **Vise** (OPTIONS > UNIVERSAL OPTIONS > VISE, on by default): a stand for a Modular Workshop platform at the table's front edge. Let a platform go on its ring and it snaps in; grab it to take it out. One vise for all sets: it stays when you change sets, and when the board closes or the vise is turned off, the platform and the gun on it are saved and come back next time.
+- **CLEAR TABLE** (side panel): press twice to delete everything lying on the table. What is on the vise stays.
+- **MINI PAGE** (top of the side panel): shows another page of any set, small, with its real items. Store, take, move and delete items there as on the board. **NONE** hides it.
+- **Pointer**: you point at items only while holding B / Y, with the game's grab laser. To get the old way back, choose **ALWAYS** in OPTIONS > UNIVERSAL OPTIONS > POINTER.
+- **Take by hand**: fixed how near your hand has to be to an item to take it.
+- Items on the board are taken whole: touching a stock, bolt, magazine or attachment grabs the whole item, and nothing on it can be moved or poked while it is stored (a telescoping stock could be pushed past its end). A stored bag's slots are closed.
+- An item goes where the part of it at the board is (pushed in muzzle first: where the muzzle is), not where its middle is. The mini page works the same way.
+- Trash bin: an item is deleted only when your hand is over the bin and close to it (up to 15 cm in front, was 35 cm).
+- OPTIONS: new tab **UNIVERSAL OPTIONS** (for all sets) with POINTER, VISE and LANGUAGE. Clearer help texts.
+- **LANGUAGE**: mainly for the author's own checking: help texts, button hints and the TRASH MODE help can be shown in Japanese.
+
 ## 1.1.1
 
 - **Fixed: Modular Workshop guns (ModulAR2 and others) did not load correctly.** Their sights could end up on other rails and the muzzle device inside the handguard, or the gun dropped loose and the page stopped loading. Guns that were stored again while broken keep their parts where they were; take a new one from the spawner. Sorry to everyone whose guns came out broken.

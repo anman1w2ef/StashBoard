@@ -20,6 +20,7 @@ namespace StashBoard
 		[HarmonyPrefix]
 		private static void ScanScenePrefix()
 		{
+			Board.ViseBeforeSceneScan(); // the vise's platform and gun are in the stash: the gun on it is hidden too
 			Board.SetDisplayedActive(false);
 		}
 
@@ -28,6 +29,7 @@ namespace StashBoard
 		private static Exception ScanSceneFinalizer(Exception __exception)
 		{
 			Board.SetDisplayedActive(true);
+			Board.ViseAfterSceneScan();
 			return __exception;
 		}
 
@@ -168,7 +170,8 @@ namespace StashBoard
 
 	/// <summary>
 	/// The game's grab laser (B / Y, or touchpad press) only looks 3 m ahead. While the board is open it also finds the board's
-	/// items farther away (up to the board's pointer reach); anything else keeps the game's 3 m.
+	/// items farther away (up to the board's pointer reach) and ends on the board when the board is in front; anything else keeps
+	/// the game's 3 m.
 	/// The game's own cast is left as it is (other mods look for it, e.g. Mr.Zippy): only its result is checked afterwards,
 	/// and this runs after other mods' changes to the same code.
 	/// </summary>
@@ -218,11 +221,14 @@ namespace StashBoard
 		private static FieldInfo _grabHit;
 		private static bool _grabHitLooked;
 
-		/// <summary>The game's 3 m cast found nothing: a longer cast that only counts the board's items.</summary>
+		/// <summary>
+		/// After the game's 3 m cast. Nothing found: a longer cast that only counts the board's items. Then the board decides where the
+		/// laser ends (Board.GrabLaserOnBoard): on the board when it is in front of what was found (red on its face, blue on an
+		/// item), nothing right in front of a grid (taking by hand comes first).
+		/// </summary>
 		public static bool AfterGrabCast(bool hit, FVRViveHand hand)
 		{
-			if (hit || hand == null) return hit;
-			if (Board.All.Count == 0) return false;
+			if (hand == null || Board.All.Count == 0) return hit;
 			try
 			{
 				if (!_grabHitLooked)
@@ -231,19 +237,87 @@ namespace StashBoard
 					_grabHit = typeof(FVRViveHand).GetField("m_grabHit", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 					if (_grabHit == null) StashBoardPlugin.Log.LogWarning("Grab laser: the hand's hit field was not found; the laser reaches 3 m as usual.");
 				}
-				if (_grabHit == null) return false;
-				Vector3 origin = hand.Input.OneEuroPointingPos;
-				Vector3 dir = hand.Input.OneEuroPointRotation * Vector3.forward;
-				RaycastHit far;
-				if (!Physics.Raycast(origin, dir, out far, Board.FarReach, hand.GrabLaserMask, QueryTriggerInteraction.Collide)) return false;
-				if (!Board.IsShownItemAnywhere(far.collider)) return false;
-				_grabHit.SetValue(hand, far);
-				return true;
+				if (_grabHit == null) return hit;
+				RaycastHit cur = hit ? (RaycastHit)_grabHit.GetValue(hand) : default(RaycastHit);
+				if (!hit)
+				{
+					Vector3 origin = hand.Input.OneEuroPointingPos;
+					Vector3 dir = hand.Input.OneEuroPointRotation * Vector3.forward;
+					RaycastHit far;
+					if (Physics.Raycast(origin, dir, out far, Board.FarReach, hand.GrabLaserMask, QueryTriggerInteraction.Collide) && Board.IsShownItemAnywhere(far.collider))
+					{
+						cur = far;
+						hit = true;
+					}
+				}
+				RaycastHit use;
+				bool ok = Board.GrabLaserOnBoard(hand, hit, cur, out use);
+				if (ok) _grabHit.SetValue(hand, use);
+				return ok;
 			}
 			catch (Exception)
 			{
-				return false;
+				return hit;
 			}
+		}
+	}
+
+	/// <summary>
+	/// An item on a board is taken as a whole (Board.WholeItemFor): a hand reaching one of its parts (or what is in its slots) gets
+	/// the whole item, its parts are not poked, and a bag's slots stay closed.
+	/// </summary>
+	internal static class WholeItemPatches
+	{
+		[HarmonyPatch(typeof(FVRViveHand), "set_ClosestPossibleInteractable")]
+		[HarmonyPrefix]
+		private static void SetClosestPrefix(ref FVRInteractiveObject value)
+		{
+			if ((object)value == null || Board.All.Count == 0) return;
+			try { value = Board.WholeItemFor(value); }
+			catch (Exception) { /* as the game */ }
+		}
+
+		[HarmonyPatch(typeof(FVRViveHand), "TestCollider")]
+		[HarmonyPrefix]
+		private static bool TestColliderPrefix(Collider collider, bool isEnter)
+		{
+			if (!isEnter || Board.All.Count == 0) return true;
+			try { return !Board.NoPoke(collider); }
+			catch (Exception) { return true; }
+		}
+
+		[HarmonyPatch(typeof(PlayerBackPack), "SetUsable")]
+		[HarmonyPrefix]
+		private static void BackPackUsablePrefix(PlayerBackPack __instance, ref bool b)
+		{
+			if (!b || Board.All.Count == 0) return;
+			try { if (Board.KeepBagClosed(__instance)) b = false; }
+			catch (Exception) { /* as the game */ }
+		}
+
+		[HarmonyPatch(typeof(FVRViveHand), "HandTriggerExit")]
+		[HarmonyPrefix]
+		private static void TriggerExitPrefix(FVRViveHand __instance, Collider collider)
+		{
+			if (Board.All.Count == 0) return;
+			try { Board.PartLeft(__instance, collider); }
+			catch (Exception) { /* as the game */ }
+		}
+	}
+
+	/// <summary>
+	/// After each hand's update: the board's pointer (OPTIONS > UNIVERSAL OPTIONS > POINTER). The game's always-on pointer is hidden
+	/// on the board while not used there; with the grab laser's button held (the game turns its pointer off then) the board points
+	/// by itself, so an item's name shows and the grip takes it.
+	/// </summary>
+	internal static class PointerPatches
+	{
+		[HarmonyPatch(typeof(FVRViveHand), "Update")]
+		[HarmonyPostfix]
+		private static void UpdatePostfix(FVRViveHand __instance)
+		{
+			try { Board.AfterHandUpdate(__instance); }
+			catch (Exception ex) { Board.PointerFailed(ex); }
 		}
 	}
 

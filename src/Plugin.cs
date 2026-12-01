@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.1.1";
+		public const string Version = "1.2.0";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.1.1";
+		public const string VersionLabel = "1.2.0";
 
 		internal static ManualLogSource Log;
 		internal static StashStore Store;
@@ -90,8 +90,8 @@ namespace StashBoard
 			MBOnCards = Config.Bind("Debug", "MBOnCards", false, "MB on cards: top left of each card, how heavy the whole item is and the memory added when it loaded (pages then load one item at a time).");
 			DetailedLog = Config.Bind("Debug", "DetailedLog", false, "Detailed log: writes more to the log (item sizes, a performance line every 30 s, stored parts, ammo, slow frames ...). Turn on when reporting a problem.");
 			// Only in this file
-			SpawnDistance = Config.Bind("Spawn", "Distance", 0.75f, "Distance in meters from your head where the board appears.");
-			SpawnHeightOffset = Config.Bind("Spawn", "Height", 0.05f, "Height of the board's center relative to your head, in meters.");
+			SpawnDistance = Config.Bind("Spawn", "Distance", 1.25f, "Distance in meters from your head where the board appears.");
+			SpawnHeightOffset = Config.Bind("Spawn", "Height", 0.125f, "Height of the board's center relative to your head, in meters.");
 			PaletteName = Config.Bind("Color", "Palette", "Field", "Color set: Field (navy / coyote / olive drab), Slate (graphite / steel blue), Gunmetal (near monochrome), Midnight (deep navy). Reopen the board to apply.");
 			GhostStyle = Config.Bind("Color", "GhostStyle", "Gray", "Placement ghost: 'Gray' = plain see-through gray, 'Textured' = the item's own look, see-through.");
 			GhostColor = Config.Bind("Color", "GhostColor", new Color(0.78f, 0.80f, 0.84f, 1f), "Color of the gray placement ghost (its alpha is GhostAlpha).");
@@ -127,6 +127,8 @@ namespace StashBoard
 			TryPatch(h, typeof(RoundPatches), "Stacks of rounds are split when let go over the board");
 			TryPatch(h, typeof(MagazinePatches), "B / Y on a magazine over the board ejects rounds as usual");
 			TryPatch(h, typeof(GrabLaserPatches), "The grab laser (B / Y) reaches the board's items only up to 3 m");
+			TryPatch(h, typeof(PointerPatches), "The board's pointer always shows; B / Y shows no item names");
+			TryPatch(h, typeof(WholeItemPatches), "Parts of items on the board (stocks, bolts, attachments) can be moved while stored");
 			TryPatch(h, typeof(SceneSavePatches), "The board is not saved / loaded with scene saves");
 			TryPatch(h, typeof(MountFixPatches), "Attachments may land on the wrong mount when a gun's mounts differ from when it was stored");
 			try { MountFix.Apply(h); }

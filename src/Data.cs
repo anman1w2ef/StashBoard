@@ -15,8 +15,34 @@ namespace StashBoard
 		public List<StashGroup> Groups = new List<StashGroup>();
 		public int CurrentGroup;
 		public bool PanelClosed; // the board's right-hand panel folded away (< / > button)
+		public StashVise Vise = new StashVise(); // one vise for all sets and boards
+		// The side panel's small page view: shown (1) or not (0), and which set / page it shows (-1 = not chosen yet)
+		public int MiniView;
+		public int MiniSet = -1;
+		public int MiniPage;
+		// OPTIONS > UNIVERSAL OPTIONS > POINTER: the board's pointer shows only while the game's grab-laser button is held (0),
+		// or whenever you point at the board (1)
+		public int PointerMode;
+		// OPTIONS > UNIVERSAL OPTIONS > LANGUAGE: language of the explanations (0 = the PC's, 1 = English, 2 = Japanese)
+		public int Language;
 		// Version 1 only (kept so old files can be read)
 		public List<StashPage> Pages = new List<StashPage>();
+	}
+
+	/// <summary>
+	/// The vise (OPTIONS > UNIVERSAL OPTIONS > VISE): a round stand for a Modular Workshop platform at the table's front edge, the same for all
+	/// sets and boards. Items holds what was in it when it went away (X = 0: the platform, X = 1: the gun on it), put back
+	/// when it is shown again.
+	/// </summary>
+	[Serializable]
+	public class StashVise
+	{
+		public int On = 1;      // 1 = shown (on by default)
+		public float X;         // along the table's front edge, from its middle (m, + = right)
+		public float Out;       // its middle in front of the table's front edge (m, 0 = on the edge)
+		public float Yaw;       // how the platform in it is turned (degrees, 90 steps)
+		public float Radius;    // the platform's radius + 1 cm (m, 0 = not measured yet)
+		public List<StashEntry> Items = new List<StashEntry>();
 	}
 
 	/// <summary>A page set, chosen from the drop-down list on the board.</summary>

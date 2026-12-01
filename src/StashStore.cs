@@ -66,6 +66,14 @@ namespace StashBoard
 				if (Data.Version < 2) StashBoardPlugin.Log.LogInfo("Stash moved to page sets (old pages are in Set1). Old file kept as stash.json.v1.bak");
 			}
 			Data.Version = 3;
+			if (Data.Vise == null) Data.Vise = new StashVise();
+			if (Data.Vise.Items == null) Data.Vise.Items = new List<StashEntry>();
+			foreach (StashEntry e in Data.Vise.Items)
+			{
+				if (e == null) continue;
+				if (e.Proxies == null) e.Proxies = new List<string>();
+				if (e.Parts == null) e.Parts = new List<PartState>();
+			}
 			foreach (StashGroup g in Data.Groups)
 			{
 				if (string.IsNullOrEmpty(g.Name)) g.Name = "Set";
@@ -153,12 +161,55 @@ namespace StashBoard
 				if (!File.Exists(path)) return null;
 				string json = File.ReadAllText(path);
 				if (string.IsNullOrEmpty(json)) return null;
-				return JsonUtility.FromJson<StashData>(json);
+				StashData d = JsonUtility.FromJson<StashData>(json);
+				if (d != null && !json.Contains("\"Vise\":"))
+				{
+					// No vise in the file (saved by 1.1.1 or earlier, or by test builds a1 / a2): it starts on.
+					d.Vise = new StashVise { On = 1 };
+					if (json.Contains("\"ViseItems\"")) TakeOldVise(d, json);
+				}
+				return d;
 			}
 			catch (Exception ex)
 			{
 				StashBoardPlugin.Log.LogError("Failed to read " + path + ": " + ex.Message);
 				return null;
+			}
+		}
+
+		/// <summary>
+		/// Test builds 1.2.0-a1 / a2 kept a vise per set: the shown set's (or the first that held a platform) becomes the vise
+		/// of all sets.
+		/// </summary>
+		private static void TakeOldVise(StashData d, string json)
+		{
+			try
+			{
+				if (d.Vise == null) d.Vise = new StashVise();
+				if (d.Vise.Items != null && d.Vise.Items.Count > 0) return;
+				OldViseFile old = JsonUtility.FromJson<OldViseFile>(json);
+				if (old == null || old.Groups == null || old.Groups.Count == 0) return;
+				OldViseSet cur = old.Groups[Mathf.Clamp(old.CurrentGroup, 0, old.Groups.Count - 1)];
+				OldViseSet from = cur != null && cur.ViseItems != null && cur.ViseItems.Count > 0 ? cur : null;
+				bool on = false;
+				foreach (OldViseSet g in old.Groups)
+				{
+					if (g == null) continue;
+					if (g.ViseOn > 0) on = true;
+					if (from == null && g.ViseItems != null && g.ViseItems.Count > 0) from = g;
+				}
+				OldViseSet src = from ?? cur;
+				if (src == null) return;
+				d.Vise.On = on ? 1 : 0;
+				d.Vise.X = src.ViseX;
+				d.Vise.Yaw = src.ViseYaw;
+				d.Vise.Radius = src.ViseRadius;
+				d.Vise.Items = from != null ? from.ViseItems : new List<StashEntry>();
+				StashBoardPlugin.Log.LogInfo("Vise: now one for all sets" + (from != null ? " (holds what was in " + from.Name + "'s)" : "") + ".");
+			}
+			catch (Exception ex)
+			{
+				StashBoardPlugin.Log.LogWarning("Vise: could not read the old per-set vise: " + ex.Message);
 			}
 		}
 
@@ -262,4 +313,25 @@ namespace StashBoard
 		}
 
 	}
+
+#pragma warning disable 0649 // filled in by JsonUtility
+	/// <summary>Only for reading the per-set vise of test builds 1.2.0-a1 / a2 (see StashStore.TakeOldVise).</summary>
+	[Serializable]
+	public class OldViseFile
+	{
+		public int CurrentGroup;
+		public List<OldViseSet> Groups = new List<OldViseSet>();
+	}
+
+	[Serializable]
+	public class OldViseSet
+	{
+		public string Name;
+		public int ViseOn;
+		public float ViseX;
+		public float ViseYaw;
+		public float ViseRadius;
+		public List<StashEntry> ViseItems = new List<StashEntry>();
+	}
+#pragma warning restore 0649
 }

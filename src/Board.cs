@@ -16,7 +16,7 @@ namespace StashBoard
 	/// The grid surface is the plane z = 0; items sit in front of it (negative z).
 	/// Cell (0,0) is the top-left cell.
 	/// </summary>
-	public class Board : MonoBehaviour
+	public partial class Board : MonoBehaviour
 	{
 		/// <summary>Every open board: the wrist button opens one more each time, each closes with its own CLOSE.</summary>
 		public static readonly List<Board> All = new List<Board>();
@@ -102,7 +102,7 @@ namespace StashBoard
 		/// <summary>Scene save made while the board is open: add where it is (and which set / page) to the save.</summary>
 		public void AddSaveMarker(VaultFile file)
 		{
-			if (_closing || file.Objects == null) return;
+			if (_closing || IsMini || file.Objects == null) return;
 			foreach (VaultObject o in file.Objects)
 				if (o != null && o.Elements != null && o.Elements.Count > 0 && o.Elements[0] != null && o.Elements[0].ObjectID == SaveMarkerId
 					&& o.Elements[0].GenericInts != null && o.Elements[0].GenericInts.Count > 3 && o.Elements[0].GenericInts[3] == _boardId) return; // this board is in it already
@@ -330,6 +330,7 @@ namespace StashBoard
 			public Board Owner;
 			public VaultFile File;          // the file given to the game's loader (MountFix finds the request by it)
 			public List<string> MountFixes; // attachments MountFix put on another mount than the stored number
+			public bool Vise;               // the vise's platform (or what sits on it), not an item of the page
 			// Where the game's loader puts the item. Not part of the board, so it survives closing the board
 			// or turning the page while the item is still loading (the loader would fail on a destroyed one).
 			public GameObject Anchor;
@@ -419,7 +420,7 @@ namespace StashBoard
 		private enum ModalKind { None, Confirm, Options }
 
 		// Handle parts: the long bars move the board along one axis, the knob in the middle turns it about that axis
-		public enum HandleMode { MoveY, MoveX, Yaw, Pitch, TableHeight, TableSlide }
+		public enum HandleMode { MoveY, MoveX, Yaw, Pitch, TableHeight, TableSlide, ViseSlide, ViseOut, ViseTurn }
 
 		private enum SlotState { Loading, Loaded, Error, MissingParts, NotShown, Icon }
 
@@ -578,8 +579,9 @@ namespace StashBoard
 		private bool _trashHoverRed; // outline of the pointed item: red in TRASH MODE, accent color otherwise
 
 		// Options window state
-		private int _optTab;         // 0 = size, 1 = page sets, 2 = table, 3 = ammo
+		private int _optTab;         // 0 = size, 1 = page sets, 2 = table, 3 = ammo, 4 = performance, 5 = vise, 6 = pointer
 		private int _setTab;         // last of the SET OPTIONS tabs (0 size, 2 table, 3 ammo)
+		private int _uniTab = 6;     // last of the UNIVERSAL OPTIONS tabs (6 pointer, 5 vise)
 		private bool _optDdOpen;     // set list of the SET OPTIONS tabs open
 		private int _optDdPage;      // its page (7 per page)
 		private int _setSel;         // set selected in the sets tab
@@ -631,6 +633,9 @@ namespace StashBoard
 		private static readonly HashSet<string> _loggedNotStorable = new HashSet<string>();
 		private readonly HashSet<string> _containerEntries = new HashSet<string>(); // shown items with slots (bags, rigs)
 		private int _ddPage;                      // page of the set list (7 per page)
+		private BoardButton _ddAnchor;            // the selector the list hangs under (the board's, or the side panel's small page view's)
+		private int _ddSelected;                  // the set shown lit in it
+		private Action<int> _ddPick;              // what choosing a set does
 		private Mesh _ddUp, _ddDown, _ddUpDim, _ddDownDim;
 		private float _panelCx, _panelW;
 		private Vector3 _binCenter;
@@ -639,6 +644,9 @@ namespace StashBoard
 		private Material _matBin, _matBinHot;
 		private bool _trashMode;
 		private BoardButton _trashButton;
+		private BoardButton _clearTableButton;
+		private float _clearTableAskUntil = -1f; // the first press of CLEAR TABLE: a second one before this time deletes
+		private const string ClearTableLabel = "CLEAR TABLE";
 		private GameObject _trashFx;
 		private Material _matVignette;
 		private bool _tooltipTrash;
@@ -735,6 +743,7 @@ namespace StashBoard
 			ChoosePointLayer();
 			ExtendPointerReach();
 			BuildVisuals();
+			ApplyHints();
 			LoadTableSettings();
 			BuildTable();
 			SetControlLock(_controlsLocked);
@@ -759,14 +768,22 @@ namespace StashBoard
 
 		private void Rebuild(bool reopenOptions, int g, int pg)
 		{
+			if (IsMini)
+			{
+				// the side panel's small page view (its set's grid size changed): made again by its board
+				if (_miniParent != null) _miniParent.RecreateMini();
+				return;
+			}
 			Vector3 pos = transform.position;
 			Quaternion rot = transform.rotation;
 			Vector3 bottomWorld = transform.TransformPoint(BottomCenterLocal());
 			Vector3 openPos = _openPos;
 			Quaternion openRot = _openRot;
-			int tab = _optTab, sel = _sizeSel, setSel = _setSel, setPage = _setPage, setTab = _setTab;
+			int tab = _optTab, sel = _sizeSel, setSel = _setSel, setPage = _setPage, setTab = _setTab, uniTab = _uniTab;
 			bool locked = _controlsLocked;
 			List<TableRider> riders = TakeTableRiders(); // what lies on the table goes onto the new board's table
+			StashEntry viseGun;
+			FVRPhysicalObject vise = HandOverVise(out viseGun); // the platform goes over as it is
 			_noHandover = true; // the new board takes this one's page back
 			CloseBoard();
 			StashBoardPlugin.ReloadSettings();
@@ -778,6 +795,7 @@ namespace StashBoard
 			b._openRot = openRot;
 			b._optTab = tab;
 			b._setTab = setTab;
+			b._uniTab = uniTab;
 			b._sizeSel = sel;
 			b._setSel = setSel;
 			b._setPage = setPage;
@@ -786,6 +804,7 @@ namespace StashBoard
 			b.transform.position += bottomWorld - b.transform.TransformPoint(b.BottomCenterLocal());
 			b.UpdateTablePose();
 			b.PutOnTable(riders);
+			b.AdoptVise(vise, viseGun);
 			if (reopenOptions) b.OpenOptions();
 		}
 
@@ -794,6 +813,9 @@ namespace StashBoard
 			if (_closing) return;
 			if (_openedAt >= 0f) LogPerf("board closed after " + (Time.unscaledTime - _openedAt).ToString("0", CultureInfo.InvariantCulture) + " s");
 			_closing = true;
+			CloseMini(); // the side panel's small page view first (its page is stored)
+			if (IsMini && _miniParent != null && _miniParent._miniBoard == this) _miniParent._miniBoard = null;
+			CloseVise(); // the platform in the vise is stored
 			SetItemsLocked(false);
 			HidePage();
 			ClearKept();
@@ -845,12 +867,14 @@ namespace StashBoard
 			All.Remove(this);
 			if (!AnyOpen()) RestorePointerReach(); // not while another board is open (or a new one replaced this one)
 			_loadToken++;
+			CloseVise(); // closed by a scene change: stored if it is still there
 			FlushSave();
 			Font.textureRebuilt -= OnFontTextureRebuilt;
 			// If we are destroyed by a scene change, the shown items are being destroyed too.
 			// Their data is already in the stash, so nothing is lost.
 			foreach (HandState hs in _hands) DestroyGhost(hs);
 			if (_table != null) Destroy(_table);
+			DestroyVise();
 			foreach (SpawnerIdShim.Token t in _pendingShims) SpawnerIdShim.Revert(t);
 			_pendingShims.Clear();
 		}
@@ -1119,7 +1143,7 @@ namespace StashBoard
 			MakeMeshObject("SetV", pr, new Vector3(px0 + 0.032f * u, _headMidY, -0.004f), ArrowMesh(0.024f * u, 0.016f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f)), _matIcon);
 			ToParent(MakeQuad("SetSeparator", new Vector3(px0 + 0.058f * u, _headMidY, -0.0035f), new Vector2(0.003f * u, _headH * 0.62f), _matIcon), pr);
 			BoardButton gear = AddButton("", new Vector3(px0 + _panelW - gs / 2f, _headMidY, -0.002f), new Vector2(gs, gs), OpenOptionsFresh, 0, pr);
-			gear.Hint = "OPTIONS|size, sets, table, ammo";
+			_gearButton = gear;
 			SetHitPad(gear, ft * 0.5f);
 			gear.Normal = _matGear;
 			gear.Renderer.sharedMaterial = _matGear;
@@ -1158,6 +1182,15 @@ namespace StashBoard
 			ToParent(bt2.gameObject, pr);
 			_trashButton = AddButton("TRASH MODE", new Vector3(_binCenter.x, _binCenter.y + binH / 2f + 0.012f * u + bth / 2f, -0.002f), new Vector2(binW, bth), ToggleTrashMode, 0, pr);
 			_trashButton.LitMat = _matButtonDanger;
+			// Clear the table: right of TRASH / TRASH MODE, as tall as both; press twice (the first press asks)
+			float ctTop = _trashButton.LocalPos.y + bth / 2f, ctBot = _binCenter.y - binH / 2f;
+			_clearTableButton = AddButton(ClearTableLabel, new Vector3(_binCenter.x + binW + 0.012f * u, (ctTop + ctBot) / 2f, -0.002f), new Vector2(binW, ctTop - ctBot), PressClearTable, 0, pr);
+			_clearTableButton.LitMat = _matButtonDanger;
+			// small page view: the panel above TRASH MODE (built once the arrow icons exist, below)
+			_miniX0 = px0 + 0.012f * u;
+			_miniX1 = px0 + _panelW - 0.012f * u;
+			_miniTop = syTop - 0.012f * u;
+			_miniBot = ctTop + 0.016f * u;
 
 			// Empty cells: thin frames on the black screen (occupied cells smaller and fainter)
 			GameObject cells = new GameObject("Cells");
@@ -1211,16 +1244,16 @@ namespace StashBoard
 			_pageText.fontStyle = FontStyle.Bold;
 			ToParent(_pageText.gameObject, pbr);
 
+			if (!IsMini) BuildMiniPanel(pr); // the side panel's small page view
+
 			// Fold / unfold the right panel: outside the top-right corner
 			_panelButton = AddButton("", Vector3.zero, new Vector2(0.065f * u, 0.065f * u), TogglePanel);
 			_panelIcon = AttachIcon(_panelButton, _arrowLeft);
 			SetHitPad(_panelButton, 0.03f * u);
-			_panelButton.Hint = "FOLD|side panel";
 			// Reset the angle: right under it
 			_resetButton = AddButton("", Vector3.zero, new Vector2(0.065f * u, 0.065f * u), ResetAngle);
 			AttachIcon(_resetButton, ResetIconMesh(0.019f * u, 0.0045f * u, new Color(0.93f, 0.94f, 0.91f, 1f)));
 			SetHitPad(_resetButton, 0.02f * u);
-			_resetButton.Hint = "RESET TILT|stand upright";
 			// Lock the controls: right under the reset button
 			_lockButton = AddButton("", Vector3.zero, new Vector2(0.065f * u, 0.065f * u), ToggleControlLock);
 			_lockClosed = PadlockMesh(0.042f * u, true, new Color(0.93f, 0.94f, 0.91f, 1f));
@@ -1249,7 +1282,7 @@ namespace StashBoard
 			_tooltipText.transform.SetParent(_tooltipRoot.transform, false);
 			_tooltipRoot.SetActive(false);
 
-			_panelOpen = !Data.PanelClosed;
+			_panelOpen = !IsMini && !Data.PanelClosed; // the side panel's small page view has no panel of its own
 			ApplyPanelLayout();
 		}
 
@@ -1442,6 +1475,11 @@ namespace StashBoard
 			g.TableHeight = -_tableDrop;
 			g.TableForwardSet = true;
 			g.TableForward = _tableOffset;
+			if (_viseRoot != null)
+			{
+				ViseData.X = _viseX;
+				ViseData.Out = _viseOut;
+			}
 			SaveNow();
 		}
 
@@ -1522,13 +1560,35 @@ namespace StashBoard
 		/// </summary>
 		private void BuildTable()
 		{
+			if (IsMini) return; // the side panel's small page view: no table
 			// what lies on the old table goes onto the new one (another set's table height / length / depth)
 			List<TableRider> riders = TakeTableRiders();
 			BuildTableNow();
 			PutOnTable(riders);
 		}
 
+		/// <summary>The table (if on for this set) and the vise (if on: in front of the table, or on its own).</summary>
 		private void BuildTableNow()
+		{
+			DestroyVise(); // the platform in it leaves it for that time
+			BuildTableOnly();
+			BuildVise();
+		}
+
+		private void EnsureTableMats()
+		{
+			if (_tableLayer < 0) _tableLayer = ChooseTableLayer();
+			if (_matTableTop == null)
+			{
+				_matTableTop = MakeSolidMat(Color.Lerp(_pal.Tray, Color.white, 0.06f));
+				Color a = _pal.Accent;
+				_matTableKnob = MakeMat(new Color(a.r, a.g, a.b, 0.26f), QTable);
+				_matTableKnobHover = MakeMat(new Color(a.r, a.g, a.b, 0.55f), QTable);
+				_matTableIcon = MakeMat(Color.white, QTableIcon);
+			}
+		}
+
+		private void BuildTableOnly()
 		{
 			if (_tableKnob != null) _handles.Remove(_tableKnob);
 			if (_tableKnob2 != null) _handles.Remove(_tableKnob2);
@@ -1540,27 +1600,19 @@ namespace StashBoard
 			_table = null;
 			_tablePlaced = false;
 			if (!TableEnabledSetting()) return;
-			if (_tableLayer < 0) _tableLayer = ChooseTableLayer();
-			if (_matTableTop == null)
-			{
-				_matTableTop = MakeSolidMat(Color.Lerp(_pal.Tray, Color.white, 0.06f));
-				Color a = _pal.Accent;
-				_matTableKnob = MakeMat(new Color(a.r, a.g, a.b, 0.26f), QTable);
-				_matTableKnobHover = MakeMat(new Color(a.r, a.g, a.b, 0.55f), QTable);
-				_matTableIcon = MakeMat(Color.white, QTableIcon);
-			}
+			EnsureTableMats();
 			float W = TableWidth(), D = TableDepth();
 			_tableW = W;
 			_tableD = D;
-			const float lipH = 0.016f, lipT = 0.012f;
+			const float lipH = TableRimH, lipT = TableRimT;
 			_table = new GameObject("StashBoardTable");
 			Transform tr = _table.transform;
 			TablePart("Top", tr, new Vector3(0f, -TableThick / 2f, 0f), new Vector3(W, TableThick, D), _matTableTop, true);
-			TablePart("RimFront", tr, new Vector3(0f, lipH / 2f, -D / 2f + lipT / 2f), new Vector3(W, lipH, lipT), _matFrame, true);
+			_rimFront = TablePart("RimFront", tr, new Vector3(0f, lipH / 2f, -D / 2f + lipT / 2f), new Vector3(W, lipH, lipT), _matFrame, true);
+			TablePart("AccentStrip", tr, new Vector3(0f, -TableThick * 0.55f, -D / 2f - 0.0012f), new Vector3(W - 0.03f, 0.005f, 0.002f), _matHandleHover, false);
 			TablePart("RimBack", tr, new Vector3(0f, lipH / 2f, D / 2f - lipT / 2f), new Vector3(W, lipH, lipT), _matFrame, true);
 			TablePart("RimLeft", tr, new Vector3(-W / 2f + lipT / 2f, lipH / 2f, 0f), new Vector3(lipT, lipH, D - lipT * 2f), _matFrame, true);
 			TablePart("RimRight", tr, new Vector3(W / 2f - lipT / 2f, lipH / 2f, 0f), new Vector3(lipT, lipH, D - lipT * 2f), _matFrame, true);
-			TablePart("AccentStrip", tr, new Vector3(0f, -TableThick * 0.55f, -D / 2f - 0.0012f), new Vector3(W - 0.03f, 0.005f, 0.002f), _matHandleHover, false);
 
 			// height boxes: clear, under the two front corners (flush with the table's edges)
 			_tableKnob = TableHeightBox("TableHeightBoxL", tr, new Vector3(-W / 2f + TableKnobSize / 2f, -TableThick - TableKnobSize / 2f, -D / 2f + TableKnobSize / 2f));
@@ -1769,11 +1821,11 @@ namespace StashBoard
 		{
 			BoardButton best = null;
 			float bestD = float.MaxValue;
-			foreach (BoardButton b in new[] { _tableKnob, _tableKnob2, _tableSlide })
+			foreach (BoardButton b in new[] { _tableKnob, _tableKnob2, _tableSlide, _viseHandle, _viseOutL, _viseOutR, _viseTurn })
 			{
 				if (b == null || b.Root == null || !b.Root.gameObject.activeInHierarchy) continue;
 				Vector3 l = b.Root.InverseTransformPoint(world);
-				Vector3 e = b.Extent + Vector3.one * 0.03f;
+				Vector3 e = b.Extent + Vector3.one * (TouchReach / Mathf.Max(0.001f, b.Root.lossyScale.x)); // as close as for grabbing
 				if (Mathf.Abs(l.x) > e.x || Mathf.Abs(l.y) > e.y || Mathf.Abs(l.z) > e.z) continue;
 				float d = Mathf.Max(Mathf.Abs(l.x) / e.x, Mathf.Abs(l.y) / e.y, Mathf.Abs(l.z) / e.z);
 				if (d < bestD) { bestD = d; best = b; }
@@ -3331,7 +3383,7 @@ namespace StashBoard
 
 		private void UpdateTooltip()
 		{
-			bool show = _tooltipEntry != null && _tooltipFrame >= Time.frameCount - 1 && !_textHidden && _slots.ContainsKey(_tooltipEntry.Id);
+			bool show = !IsMini && _tooltipEntry != null && _tooltipFrame >= Time.frameCount - 1 && !_textHidden && _slots.ContainsKey(_tooltipEntry.Id);
 			if (!show)
 			{
 				if (_tooltipRoot != null && _tooltipRoot.activeSelf) _tooltipRoot.SetActive(false);
@@ -4035,6 +4087,7 @@ namespace StashBoard
 				if (d.Obj != null)
 				{
 					_displayedByObj.Remove(d.Obj);
+					UnregisterParts(d.Obj);
 					RemoveItemPointables(d);
 					ReleaseHandsFrom(d.Obj);
 					DestroyShown(d.Obj);
@@ -4052,12 +4105,20 @@ namespace StashBoard
 
 		private void ToggleDropdown()
 		{
-			if (_dropdownOpen) CloseDropdown();
+			if (_dropdownOpen && _ddAnchor == _groupButton) CloseDropdown();
 			else
 			{
 				_ddPage = _groupIndex / SetRowsVisible; // open on the page with the shown set
-				OpenDropdown();
+				OpenDropdownFor(_groupButton, _groupIndex, SelectGroup);
 			}
+		}
+
+		private void OpenDropdownFor(BoardButton anchor, int selected, Action<int> pick)
+		{
+			_ddAnchor = anchor;
+			_ddSelected = selected;
+			_ddPick = pick;
+			OpenDropdown();
 		}
 
 		/// <summary>
@@ -4077,11 +4138,13 @@ namespace StashBoard
 			bool paged = n > SetRowsVisible;
 			int rows = paged ? SetRowsVisible : n;
 			float rh = 0.05f * u, gap = 0.004f * u, pad = 0.008f * u, sc = 0.05f * u, footH = paged ? 0.034f * u : 0f;
-			float gx = _groupButton.LocalPos.x, W = _groupButton.Size.x;
+			BoardButton anchor = _ddAnchor ?? _groupButton;
+			Action<int> pick = _ddPick ?? SelectGroup;
+			float gx = anchor.LocalPos.x, W = anchor.Size.x;
 			float nameW = paged ? W - sc - gap * 2f : W;
 			float nameX = gx - W / 2f + nameW / 2f;
 			float colX = gx + W / 2f - sc / 2f;
-			float top = _groupButton.LocalPos.y - _groupButton.Size.y / 2f - 0.006f * u; // top of the first row
+			float top = anchor.LocalPos.y - anchor.Size.y / 2f - 0.006f * u; // top of the first row
 			float listH = rows * rh + (rows - 1) * gap + footH + pad * 2f;
 			{
 				// backing panel with an accent line on top
@@ -4094,10 +4157,56 @@ namespace StashBoard
 				int i = first + k;
 				if (i >= n) break;
 				int gi = i;
-				BoardButton b = AddButton(Data.Groups[i].Name, new Vector3(nameX, y - k * (rh + gap), -0.03f), new Vector2(nameW, rh), () => SelectGroup(gi), 1, _dropdownRoot.transform);
-				b.Lit = i == _groupIndex;
+				BoardButton b = AddButton(Data.Groups[i].Name, new Vector3(nameX, y - k * (rh + gap), -0.03f), new Vector2(nameW, rh), () => pick(gi), 1, _dropdownRoot.transform);
+				b.Lit = i == (anchor == _groupButton ? _groupIndex : _ddSelected);
 			}
-			if (!paged) return;
+			if (paged) BuildDropdownPager(top, rows, rh, gap, footH, sc, colX, nameX, nameW, first, n, pages);
+			// in front of the items under it (thick ones reach far out, on the board and on the side panel's small page)
+			float front = FrontOfItemsIn(gx - W / 2f - pad, gx + W / 2f + pad, top + pad - listH, top + pad);
+			float dz = Mathf.Min(0f, front + 0.028f - 0.012f / Mathf.Max(0.01f, _scale));
+			if (dz < 0f)
+			{
+				_dropdownRoot.transform.localPosition = new Vector3(0f, 0f, dz);
+				foreach (BoardButton b in _buttons) if (b.Layer == 1) b.LocalPos += new Vector3(0f, 0f, dz);
+			}
+		}
+
+		/// <summary>
+		/// The side toward you (board local z, 0 = the board's face) of the items whose cards lie in the given area (board local),
+		/// on this board and on its side panel's small page.
+		/// </summary>
+		private float FrontOfItemsIn(float x0, float x1, float y0, float y1)
+		{
+			float front = 0f;
+			foreach (Displayed d in _displayed.Values)
+			{
+				if (d == null || d.Obj == null || d.Entry == null) continue;
+				Vector2 c = FootprintCenter(d.Entry.X, d.Entry.Y, d.Entry.W, d.Entry.H);
+				float hw = d.Entry.W * _cs / 2f, hh = d.Entry.H * _cs / 2f;
+				if (c.x + hw < x0 || c.x - hw > x1 || c.y + hh < y0 || c.y - hh > y1) continue;
+				front = Mathf.Min(front, d.FrontZ);
+			}
+			Board m = _miniBoard;
+			if (m != null && !m._closing)
+			{
+				foreach (Displayed d in m._displayed.Values)
+				{
+					if (d == null || d.Obj == null || d.Entry == null) continue;
+					Vector2 c = m.FootprintCenter(d.Entry.X, d.Entry.Y, d.Entry.W, d.Entry.H);
+					float hw = d.Entry.W * m._cs / 2f, hh = d.Entry.H * m._cs / 2f;
+					Vector3 a = transform.InverseTransformPoint(m.transform.TransformPoint(new Vector3(c.x - hw, c.y - hh, d.FrontZ)));
+					Vector3 b = transform.InverseTransformPoint(m.transform.TransformPoint(new Vector3(c.x + hw, c.y + hh, d.FrontZ)));
+					if (Mathf.Max(a.x, b.x) < x0 || Mathf.Min(a.x, b.x) > x1 || Mathf.Max(a.y, b.y) < y0 || Mathf.Min(a.y, b.y) > y1) continue;
+					front = Mathf.Min(front, a.z);
+				}
+			}
+			return front;
+		}
+
+		/// <summary>The page column of a long set list: up, bar, down, and "1 - 7 of 9" under the list.</summary>
+		private void BuildDropdownPager(float top, int rows, float rh, float gap, float footH, float sc, float colX, float nameX, float nameW, int first, int n, int pages)
+		{
+			float u = _ui;
 			// page column: up, bar, down
 			EnsureListArrows();
 			float upY = top - rh / 2f;
@@ -4178,7 +4287,59 @@ namespace StashBoard
 			if (_trashButton != null) _trashButton.Lit = _trashMode;
 			if (_trashFx != null) _trashFx.SetActive(_trashMode);
 			if (_matFrame != null) _matFrame.color = _trashMode ? new Color(0.50f, 0.13f, 0.11f) : _pal.Frame;
-			Flash(_trashMode ? "TRASH MODE: trigger on an item deletes it" : "Trash mode off");
+			Flash(_trashMode ? L("TRASH MODE: trigger on an item deletes it" + (PointerAlways ? "" : " (point with B / Y held, or reach it)"), "TRASH MODE：アイテムにトリガーで削除" + (PointerAlways ? "" : "（B / Y で指すか、手を寄せる）")) : L("Trash mode off", "TRASH MODE 解除"));
+		}
+
+		/// <summary>CLEAR TABLE: the first press asks (the button turns red for a few seconds), the second deletes.</summary>
+		private void PressClearTable()
+		{
+			if (_table == null)
+			{
+				Flash("This set has no table");
+				return;
+			}
+			if (Time.unscaledTime > _clearTableAskUntil)
+			{
+				_clearTableAskUntil = Time.unscaledTime + 3f;
+				SetClearTableAsk(true);
+				Flash("Press CLEAR TABLE again to delete what lies on the table");
+				return;
+			}
+			SetClearTableAsk(false);
+			ClearTable();
+		}
+
+		private void SetClearTableAsk(bool ask)
+		{
+			if (!ask) _clearTableAskUntil = -1f;
+			if (_clearTableButton == null) return;
+			_clearTableButton.Lit = ask;
+			if (_clearTableButton.Label != null) _clearTableButton.Label.text = ask ? "PRESS AGAIN" : ClearTableLabel;
+		}
+
+		/// <summary>Deletes the loose items lying on this board's table (not the vise's platform, not what sits on it).</summary>
+		private void ClearTable()
+		{
+			ItemsOnTable();
+			int n = 0;
+			List<string> names = new List<string>();
+			foreach (Rigidbody rb in _tableRiders)
+			{
+				if (rb == null) continue;
+				FVRPhysicalObject o = rb.GetComponent<FVRPhysicalObject>();
+				if (o == null || IsViseThing(o)) continue;
+				if (names.Count < 12) names.Add(o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name);
+				Destroy(o.gameObject);
+				n++;
+			}
+			_tableRiders.Clear();
+			if (n == 0)
+			{
+				Flash("Nothing on the table");
+				return;
+			}
+			StashBoardPlugin.Log.LogInfo("Clear table: deleted " + n + " item(s): " + string.Join(", ", names.ToArray()) + (n > names.Count ? ", ..." : "") + ".");
+			Flash("Deleted " + n + " item(s) from the table");
 		}
 
 		/// <summary>An item let go over the bin.</summary>
@@ -4352,25 +4513,31 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// OPTIONS: SET OPTIONS (tabs SIZE / TABLE / AMMO, each for the set chosen in its set list), MANAGE SETS (add / rename /
-		/// order / delete) and PERFORMANCE. tab: 0 size, 2 table, 3 ammo (SET OPTIONS), 1 manage sets, 4 performance.
+		/// OPTIONS: SET OPTIONS (tabs SIZE / TABLE / AMMO, each for the set chosen in its set list), UNIVERSAL OPTIONS (tabs
+		/// POINTER / VISE, the same for all sets), MANAGE SETS (add / rename / order / delete) and PERFORMANCE.
+		/// tab: 0 size, 2 table, 3 ammo (SET OPTIONS), 6 pointer, 5 vise (UNIVERSAL OPTIONS), 1 manage sets, 4 performance.
 		/// </summary>
 		private void ShowOptions(int tab)
 		{
 			_optTab = tab;
-			if (tab != 1 && tab != PerfTab) _setTab = tab;
+			bool uni = IsUniTab(tab);
+			if (tab != 1 && tab != PerfTab && !uni) _setTab = tab;
+			if (uni) _uniTab = tab;
 			float u = _ui;
 			float w = OptW * u, h = OptH * u;
 			BeginModal(ModalKind.Options, w, h, "OPTIONS", Color.white);
 			float top = h / 2f;
-			Vector2 t1 = new Vector2(0.285f * u, OptBtnH * u);
-			BoardButton bs = DialogButton("SET OPTIONS", new Vector3(-0.295f * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(_setTab == 1 || _setTab == PerfTab ? 0 : _setTab); }, false);
-			bs.Lit = tab != 1 && tab != PerfTab;
-			BoardButton bp = DialogButton("MANAGE SETS", new Vector3(0f, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(1); }, false);
+			Vector2 t1 = new Vector2(0.215f * u, OptBtnH * u);
+			const float tx = 0.228f;
+			BoardButton bs = DialogButton("SET OPTIONS", new Vector3(-1.5f * tx * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(_setTab == 1 || _setTab == PerfTab || IsUniTab(_setTab) ? 0 : _setTab); }, false);
+			bs.Lit = tab != 1 && tab != PerfTab && !uni;
+			BoardButton bv = DialogButton("UNIVERSAL OPTIONS", new Vector3(-0.5f * tx * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(IsUniTab(_uniTab) ? _uniTab : PointerTab); }, false);
+			bv.Lit = uni;
+			BoardButton bp = DialogButton("MANAGE SETS", new Vector3(0.5f * tx * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(1); }, false);
 			bp.Lit = tab == 1;
-			BoardButton bf = DialogButton("PERFORMANCE", new Vector3(0.295f * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(PerfTab); }, false);
+			BoardButton bf = DialogButton("PERFORMANCE", new Vector3(1.5f * tx * u, top - 0.135f * u, -0.003f), t1, () => { _kbOpen = false; _optDdOpen = false; ShowOptions(PerfTab); }, false);
 			bf.Lit = tab == PerfTab;
-			foreach (BoardButton fb in new[] { bs, bp, bf }) FitButtonLabel(fb, t1.x * _modalScale * 0.86f);
+			foreach (BoardButton fb in new[] { bs, bv, bp, bf }) FitButtonLabel(fb, t1.x * _modalScale * 0.86f);
 			bool kb = tab == 1 && _kbOpen;
 			float insetTop = top - 0.185f * u, insetBot = -h / 2f + 0.105f * u;
 			if (tab == 1 && !kb) DialogInset(w / 4f + 0.01f * u, (insetTop + insetBot) / 2f, w / 2f - 0.045f * u, insetTop - insetBot); // actions (the list has its own panel)
@@ -4395,14 +4562,14 @@ namespace StashBoard
 				BuildPerfTab(w, top);
 				return;
 			}
-			// second level: SIZE / TABLE / AMMO
-			string[] subNames = { "SIZE", "TABLE", "AMMO" };
-			int[] subIds = { 0, 2, 3 };
+			// second level: SIZE / TABLE / AMMO, or POINTER / VISE
+			string[] subNames = uni ? new[] { "POINTER", "VISE", "LANGUAGE" } : new[] { "SIZE", "TABLE", "AMMO" };
+			int[] subIds = uni ? new[] { PointerTab, ViseTab, LangTab } : new[] { 0, 2, 3 };
 			Vector2 t2 = new Vector2(0.20f * u, 0.055f * u);
 			for (int k = 0; k < subNames.Length; k++)
 			{
 				int id = subIds[k];
-				BoardButton sb = DialogButton(subNames[k], new Vector3((k - 1) * 0.215f * u, top - 0.235f * u, -0.003f), t2, () => { _optDdOpen = false; ShowOptions(id); }, false);
+				BoardButton sb = DialogButton(subNames[k], new Vector3((k - (subNames.Length - 1) / 2f) * 0.215f * u, top - 0.235f * u, -0.003f), t2, () => { _optDdOpen = false; ShowOptions(id); }, false);
 				sb.Lit = tab == id;
 			}
 			{
@@ -4415,6 +4582,21 @@ namespace StashBoard
 				Mesh m = new Mesh();
 				ApplyMesh(m, v, c, t);
 				MakeMeshObject("SubTabLine", _modalRoot.transform, new Vector3(0f, top - 0.282f * u, -0.0015f), m, _matDlgIcon);
+			}
+			if (tab == PointerTab)
+			{
+				BuildPointerTab(w, top - 0.335f * u);
+				return;
+			}
+			if (tab == ViseTab)
+			{
+				BuildViseTab(w, top - 0.335f * u);
+				return;
+			}
+			if (tab == LangTab)
+			{
+				BuildLangTab(w, top - 0.335f * u);
+				return;
 			}
 			// which set: the same list as the board's set selector
 			float lx = -w / 2f + 0.06f * u;
@@ -4598,7 +4780,24 @@ namespace StashBoard
 					ShowOptions(PerfTab);
 				});
 			}
-			_optMsg.text = "";
+			string[] subMsg = Ja
+				? new[]
+				{
+					"ページを開いたときに埋まる速さです。",
+					"開く前にページを読み込んでおき、早く開けるようにします。",
+					"離れたページを、すぐ表示できる状態で残します。",
+					"重いアイテムを、必要になるまで絵で表示します。",
+					"問題を調べるための情報です。"
+				}
+				: new[]
+				{
+					"How fast a page fills when you open it.",
+					"Load pages before you open them, so they open fast.",
+					"Keep pages ready after you leave them.",
+					"Show heavy items as pictures until you need them.",
+					"Extra information, for finding problems."
+				};
+			_optMsg.text = subMsg[_perfSub] + L("\nSaved in this mod profile.", "\nいまの mod プロファイルに保存されます。");
 			UpdatePerfTexts();
 		}
 
@@ -5016,7 +5215,7 @@ namespace StashBoard
 			OptionRow("Board size", lx, y, pm, out _optScaleText, () => StepSize(0, 0, -5), () => StepSize(0, 0, 5), () => StepSize(0, 0, 100 - _optScale));
 			y -= OptRowH * u * 1.25f;
 			DialogButton("APPLY", new Vector3(OptValX * u, y, -0.003f), new Vector2(0.405f * u, OptBtnH * u), ApplySize, false);
-			_optMsg.text = "Columns 4-" + MaxCols + ", rows 3-" + MaxRows + ", size " + MinScale + "-" + MaxScale + " %. Press APPLY.";
+			_optMsg.text = L("This set only. Change the numbers, then press APPLY.", "このセットだけの設定です。数値を変えて APPLY を押します。");
 			UpdateOptionTexts();
 		}
 
@@ -5026,35 +5225,42 @@ namespace StashBoard
 		/// <summary>What each setting does: shown at the bottom of the window while its (?) is pointed at.</summary>
 		private static readonly Dictionary<string, string> RowHelp = new Dictionary<string, string>
 		{
-			{ "Set", "Which page set these settings are for. Each set has its own.\nGreen in the list = the set shown on the board." },
-			{ "Columns", "Cells per row of this set (4 - " + MaxCols + "). Press APPLY.\nItems that would end up outside the grid must be moved first." },
-			{ "Rows", "Cells per column of this set (3 - " + MaxRows + "). Press APPLY.\nItems that would end up outside the grid must be moved first." },
-			{ "Board size", "Size of the whole board and the items on it (" + MinScale + " - " + MaxScale + " %).\nA cell is 20 cm at 100 %. Press APPLY." },
-			{ "Table", "A table under the board's bottom edge for this set.\nItems can be put on it." },
-			{ "Length", "Length of the table, in steps of 10 cm.\nAUTO = as long as the board (the reset button)." },
-			{ "Depth", "How deep the table is, toward you (20 - 100 cm)." },
-			{ "Height", "Height of the table from the board's bottom edge (+ = above it).\nAlso set by dragging the clear box under its left front corner." },
-			{ "Forward", "How far the table is in front of the board.\nAlso set by dragging the clear bar at its left end." },
-			{ "Stack limit", "How many rounds one slot holds in this set.\nH3VR: as many as you can palm.\nEFT LIKE: per caliber (.22LR 200, 9x19 100, 5.56 80, 12ga 25, rockets 1).\nALL " + AmmoStacks.MaxPerSlot + ": any round. Taking out gives a palmful; the rest stays." },
+			// SET OPTIONS (each set has its own)
+			{ "Set", "Which set you are changing here.\nA green name in the list = the set the board shows now." },
+			{ "Columns", "Cells across (4 - " + MaxCols + "). Press APPLY to use it.\nWhen shrinking, first move items out of the cells that go away." },
+			{ "Rows", "Cells down (3 - " + MaxRows + "). Press APPLY to use it.\nWhen shrinking, first move items out of the cells that go away." },
+			{ "Board size", "Size of the board and its items (" + MinScale + " - " + MaxScale + " %, 5 % steps).\nAt 100 % a cell is 20 cm. Press APPLY to use it." },
+			{ "Table", "A table under the board to put items on. Each set has its own." },
+			{ "Length", "Table length, in 10 cm steps.\nAUTO (the reset button) = as long as the board." },
+			{ "Depth", "How far the table reaches toward you (20 - 100 cm)." },
+			{ "Height", "Table height from the board's bottom edge (+ = higher).\nYou can also drag the clear boxes under the table's front corners." },
+			{ "Forward", "How far in front of the board the table is." },
+			{ "Stack limit", "Rounds per cell.\nH3VR: as many as you can hold in one hand.\nEFT LIKE: by caliber (9x19 100, 5.56 80, 12ga 25 ...).\nALL " + AmmoStacks.MaxPerSlot + ": up to " + AmmoStacks.MaxPerSlot + " of any round.\nTaking rounds out gives a handful; the rest stays." },
+			// UNIVERSAL OPTIONS (the same for all sets)
+			{ "Pointer", "How you point at items (all sets).\nHOLD B / Y: only while holding B / Y (touchpad press with classic\ncontrols), with the game's grab laser. ALWAYS: any time.\nButtons and handles always work with the normal pointer.\nPointed item: its name shows; grip takes it.\nA hand within 10 cm of an item takes it with grip too." },
+			{ "Vise", "A stand at the table's front edge for a Modular Workshop platform:\nlet the platform go on the ring to set it in; grab it to take it out.\nThe short bar in front turns it (up to 90 degrees each way).\nOne for all sets. When the board closes or the vise is turned OFF,\nthe platform and its gun are saved and come back next time." },
+			{ "Left / right", "Where the vise is, left or right of the middle.\nYou can also drag the clear cylinder under it (it clicks into the middle)." },
+			{ "Toward you", "How far the vise sticks out toward you (0 - 30 cm).\nON EDGE (0 cm) = its center on the table's front edge.\nYou can also drag the small blocks at its sides." },
+			{ "Language", "Language of the explanations: (?) texts, the line at the bottom\nand button hints. AUTO = the PC's language. Names stay English." },
 			// PERFORMANCE > PARALLEL
-			{ "Items at once", "How many items of a page load at the same time (1 - 16).\nMore = the page fills faster, but the game may stutter more while it loads." },
+			{ "Items at once", "Items loaded at the same time (1 - 16).\nMore = pages fill faster, but the game may stutter more." },
 			// PRELOAD
-			{ "Preload", "Loads the items of nearby pages in the background, so they open faster\nthe first time. What it loads stays in memory until the game restarts.\nPauses by itself while the PC has less than 3 GB of memory left." },
-			{ "Pages around", "How many pages before and after the one you are on\nare loaded ahead (0 - 10)." },
-			{ "Other sets", "The page each other set opens on (where you left it)\nis loaded ahead too, so switching sets is quick." },
-			{ "Around those", "With Other sets: how many pages before and after those pages\nare loaded ahead too (0 - 10)." },
+			{ "Preload", "Loads nearby pages in the background so they open fast.\nThey stay in memory until the game restarts.\nPauses while the PC has less than 3 GB free." },
+			{ "Pages around", "Pages preloaded before and after the current one (0 - 10)." },
+			{ "Other sets", "Also preloads the page each other set opens on,\nso switching sets is quick." },
+			{ "Around those", "With Other sets ON: pages preloaded before and after those (0 - 10)." },
 			// MEMORY
-			{ "Keep pages", "Pages you leave stay ready (hidden), so going back shows them at once.\nThey cost little memory: what their items are made of stays loaded anyway." },
-			{ "Pages kept", "How many left pages stay ready (1 - 20);\nthe one left longest ago goes first." },
-			{ "One per set", "With Keep pages: the page you leave when you switch sets (where that\nset opens next time) also stays ready, not counted in Pages kept." },
+			{ "Keep pages", "Pages you leave stay ready (hidden), so going back is instant.\nThey use little extra memory." },
+			{ "Pages kept", "How many pages you left stay ready (1 - 20). The oldest goes first." },
+			{ "One per set", "With Keep pages ON: the page you leave when switching sets\nalso stays ready (not counted in Pages kept)." },
 			// ICONS
-			{ "Modular as icons", "Modular Workshop guns are shown as their item spawner picture\nuntil you trigger or grip one, whatever their size. With\nModulWorkshop Optimizer their parts load when one appears,\nwhich can stop the game for seconds." },
-			{ "Use icons", "Items from Icon from up that are not in memory yet are shown as\ntheir item spawner picture. Point at one: trigger loads it,\ngrip loads it into your hand." },
-			{ "Icon from", "From how many MB an item is shown as an icon (0 = every item).\nThe whole item counts, attachments too; it is read when the item is shown\n(see MB on cards)." },
+			{ "Use icons", "Heavy items (see Icon from) not yet in memory show as their\nitem spawner picture. Point at one: trigger loads it,\ngrip loads it into your hand." },
+			{ "Icon from", "Items this heavy or heavier show as icons (0 = all).\nThe whole item counts, attachments included." },
+			{ "Modular as icons", "Modular Workshop guns show as icons until you trigger\nor grip one, whatever their size (MB)." },
 			// DEBUG
-			{ "Stats panel", "Memory, loading and preload figures in a panel left of the board." },
-			{ "MB on cards", "Top left of each card: item = how heavy the whole item is (orange =\nshown as an icon with Icon from). +MB = memory added when it loaded.\nWhile on, pages load one item at a time so each can be measured." },
-			{ "Detailed log", "Writes more to the log: item sizes, a performance line every 30 s,\nstored parts, ammo, slow frames ... Turn on when reporting a problem." },
+			{ "Stats panel", "Memory and loading figures in a panel left of the board." },
+			{ "MB on cards", "Each card shows the item's size in MB (orange = shown as an icon)\nand the memory it added when it loaded.\nWhile ON, pages load one item at a time." },
+			{ "Detailed log", "Writes more details to the log. Turn on when reporting a problem." },
 		};
 
 		private int _helpTab = -1;
@@ -5072,8 +5278,8 @@ namespace StashBoard
 		/// <summary>A round (?) button: pointing at it shows what the setting does on a plate (pressing keeps it shown).</summary>
 		private void HelpDot(float x, float y, string key)
 		{
-			string help;
-			if (!RowHelp.TryGetValue(key, out help)) return;
+			string help = HelpFor(key);
+			if (help == null) return;
 			float d = OptBtnH * _ui * 0.62f;
 			BoardButton b = DialogButton("?", new Vector3(x, y, -0.003f), new Vector2(d, d), () => { _helpPinned = _helpPinned == help ? null : help; }, false);
 			b.Help = help;
@@ -5218,7 +5424,7 @@ namespace StashBoard
 			_optCols = Mathf.Clamp(_optCols + dc, 4, MaxCols);
 			_optRows = Mathf.Clamp(_optRows + dr, 3, MaxRows);
 			_optScale = Mathf.Clamp(Mathf.RoundToInt((_optScale + ds) / 5f) * 5, MinScale, MaxScale);
-			if (_optMsg != null) _optMsg.text = _optCols + " x " + _optRows + ", " + _optScale + " %: press APPLY.";
+			if (_optMsg != null) _optMsg.text = _optCols + " x " + _optRows + L(" cells, ", " マス、") + _optScale + L(" %: press APPLY to use it.", " %：APPLY を押すと反映されます。");
 			UpdateOptionTexts();
 		}
 
@@ -5230,7 +5436,7 @@ namespace StashBoard
 				foreach (StashEntry e in g.Pages[pi].Entries)
 					if (e.X + e.W > _optCols || e.Y + e.H > _optRows)
 					{
-						if (_optMsg != null) _optMsg.text = "In the way: " + e.DisplayName + " (page " + (pi + 1) + "). Move it first.";
+						if (_optMsg != null) _optMsg.text = L("In the way: " + e.DisplayName + " (page " + (pi + 1) + "). Move it first.", e.DisplayName + "（" + (pi + 1) + " ページ）がはみ出します。先に移動してください。");
 						return;
 					}
 			g.Cols = _optCols;
@@ -5242,7 +5448,7 @@ namespace StashBoard
 			if (_sizeSel == _groupIndex) Rebuild(true);
 			else
 			{
-				if (_optMsg != null) _optMsg.text = "Saved.";
+				if (_optMsg != null) _optMsg.text = L("Applied.", "反映しました。");
 				UpdateOptionTexts();
 			}
 		}
@@ -5279,7 +5485,7 @@ namespace StashBoard
 			if (_lockButton != null)
 			{
 				_lockButton.Lit = on;
-				_lockButton.Hint = on ? "UNLOCK|allow moving / turning" : "LOCK|no moving / turning";
+				ApplyHints();
 			}
 			if (_lockIcon != null) _lockIcon.sharedMesh = on ? _lockClosed : _lockOpen;
 		}
@@ -5381,7 +5587,7 @@ namespace StashBoard
 				BoardButton b = DialogButton(names[k], new Vector3((-0.07f + 0.205f * k) * u, y, -0.003f), new Vector2(bw, OptBtnH * u), () => SetAmmoMode(mk), false);
 				b.Lit = mode == k;
 			}
-			_optMsg.text = "Per set.";
+			_optMsg.text = L("This set only.", "このセットだけの設定です。");
 		}
 
 		/// <summary>The set chosen in the SET OPTIONS tabs.</summary>
@@ -5431,7 +5637,7 @@ namespace StashBoard
 			y -= OptRowH * u;
 			OptionRow("Forward", lx, y, pm, out _optTblFwd, () => StepTableOffset(-0.05f), () => StepTableOffset(0.05f),
 				() => SetTableForward(OptSet, DefaultTableForward));
-			_optMsg.text = "Per set. Height + = above the board.";
+			_optMsg.text = L("This set only.", "このセットだけの設定です。");
 			UpdateTableTexts();
 		}
 
@@ -5568,8 +5774,8 @@ namespace StashBoard
 			_optMsg.transform.localPosition = new Vector3(dl, ry - OptBtnH * u / 2f - 0.04f * u, -0.002f);
 			_optMsg.anchor = TextAnchor.UpperLeft;
 			_optMsg.alignment = TextAlignment.Left;
-			_optMsg.text = g.Name + "\n" + g.Pages.Count + " page(s), " + items + " item(s)\n" + SetCols(g) + " x " + SetRows(g) + ", " + SetScale(g) + " %"
-				+ (_setSel == _groupIndex ? "\nshown now" : "");
+			_optMsg.text = g.Name + "\n" + g.Pages.Count + L(" page(s), ", " ページ、") + items + L(" item(s)\n", " アイテム\n") + SetCols(g) + " x " + SetRows(g) + ", " + SetScale(g) + " %"
+				+ (_setSel == _groupIndex ? L("\nshown now", "\nいま表示中") : "");
 		}
 
 		/// <summary>Square window button with a triangle (up / down). Gray triangle = nothing to do.</summary>
@@ -5610,9 +5816,9 @@ namespace StashBoard
 
 		private void AskDeleteGroup(int i)
 		{
-			if (Data.Groups.Count <= 1) { _optMsg.text = "The last set cannot be deleted."; return; }
+			if (Data.Groups.Count <= 1) { _optMsg.text = L("The last set cannot be deleted.", "最後のセットは削除できません。"); return; }
 			StashGroup g = Data.Groups[i];
-			if (OtherShowsGroup(g, this)) { _optMsg.text = "\"" + g.Name + "\" is open on another board. Close it there first."; return; }
+			if (OtherShowsGroup(g, this)) { _optMsg.text = L("\"" + g.Name + "\" is open on another board. Close it there first.", "「" + g.Name + "」はほかのボードで開いています。先にそちらで閉じてください。"); return; }
 			int items = 0;
 			foreach (StashPage p in g.Pages) items += p.Entries.Count;
 			if (items == 0) { DeleteGroup(i); return; }
@@ -5724,7 +5930,7 @@ namespace StashBoard
 		private void ApplyRename()
 		{
 			string name = _kbText.Trim();
-			if (name.Length == 0) { if (_optMsg != null) _optMsg.text = "Enter a name."; return; }
+			if (name.Length == 0) { if (_optMsg != null) _optMsg.text = L("Enter a name.", "名前を入力してください。"); return; }
 			Data.Groups[_setSel].Name = name;
 			SaveNow();
 			FixOthers(); // their set name
@@ -5760,6 +5966,11 @@ namespace StashBoard
 
 		private void Flash(string text)
 		{
+			if (IsMini && _miniParent != null)
+			{
+				_miniParent.Flash(text); // shown on the board's top display
+				return;
+			}
 			_flashText = text;
 			_flashUntil = Time.unscaledTime + 2.5f;
 		}
@@ -5767,7 +5978,7 @@ namespace StashBoard
 		private void ShowPage(int index)
 		{
 			_pageIndex = Mathf.Clamp(index, 0, Group.Pages.Count - 1);
-			if (Group.LastPage != _pageIndex || Data.CurrentGroup != _groupIndex)
+			if (!IsMini && (Group.LastPage != _pageIndex || Data.CurrentGroup != _groupIndex))
 			{
 				Group.LastPage = _pageIndex;
 				Data.CurrentGroup = _groupIndex;
@@ -5830,7 +6041,7 @@ namespace StashBoard
 			Board heir = !wasViewOnly && !forTakeOver && !_noHandover && !_closingAll && leaving != null ? ViewerOf(leaving, this) : null;
 			// KEEP PAGES: the items of the page you leave stay, hidden, and come back at once
 			KeptPage kp = null;
-			if (StashBoardPlugin.KeepPages.Value && !_closing && !wasViewOnly && !forTakeOver && heir == null && leaving != null)
+			if (StashBoardPlugin.KeepPages.Value && !IsMini && !_closing && !wasViewOnly && !forTakeOver && heir == null && leaving != null)
 				kp = new KeptPage { Page = Page, Group = Group, Layout = LayoutKey(), Used = Time.unscaledTime,
 					Pinned = leavingSet && StashBoardPlugin.OnePerSet.Value };
 			System.Diagnostics.Stopwatch hideWatch = _displayed.Count > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
@@ -6243,6 +6454,11 @@ namespace StashBoard
 			Board b = req.Owner;
 			if (b != null) b.ReleaseShim(req);
 			else if (req.Shim != null) SpawnerIdShim.Revert(req.Shim);
+			if (req.Vise)
+			{
+				if (b != null) b.ViseLoaderFailed(req);
+				return;
+			}
 			try
 			{
 				if (b != null && !b._closing && !req.Abandoned && req.Token == b._loadToken && b.Page != null && b.Page.Entries.Contains(req.Entry))
@@ -6472,6 +6688,7 @@ namespace StashBoard
 			d.Obj.gameObject.SetActive(true);
 			_displayed[e.Id] = d;
 			_displayedByObj[d.Obj] = d;
+			RegisterParts(d.Obj);
 			if (_modal != ModalKind.None) LockItem(d.Obj);
 			SetSlot(e, d.Lossy || _missingParts.ContainsKey(e.Id) ? SlotState.MissingParts : SlotState.Loaded);
 			if (d.Obj is FVRFireArmRound) RefreshCountText(e);
@@ -6576,6 +6793,7 @@ namespace StashBoard
 
 		private void StartPreload()
 		{
+			if (IsMini) return; // the side panel's small page view leaves preloading to the board
 			foreach (Board b in All) if (b != null && b != this) b.StopPreload(); // the board used last preloads
 			_preloadElsewhere = false;
 			_preloadToken++;
@@ -6826,6 +7044,13 @@ namespace StashBoard
 		{
 			Displayed d;
 			if (root == null || this == null || _closing || !_displayed.TryGetValue(e.Id, out d) || d.Obj != root || d.Lossy || root.IsHeld) return;
+			if (RemoveDoubledParts(e, root) > 0) StartCoroutine(RefitLater(d, 0.1f, false));
+		}
+
+		/// <summary>Attachments beyond the stored number of the same part are removed (see RemoveSelfAddedParts); how many.</summary>
+		private static int RemoveDoubledParts(StashEntry e, FVRPhysicalObject root)
+		{
+			if (root == null) return 0;
 			Dictionary<string, int> stored = new Dictionary<string, int>();
 			try
 			{
@@ -6836,7 +7061,7 @@ namespace StashBoard
 					stored[id] = n + 1;
 				}
 			}
-			catch (Exception) { return; }
+			catch (Exception) { return 0; }
 			Dictionary<string, List<FVRFireArmAttachment>> now = new Dictionary<string, List<FVRFireArmAttachment>>();
 			foreach (FVRFireArmAttachment a in root.GetComponentsInChildren<FVRFireArmAttachment>(true))
 			{
@@ -6864,10 +7089,8 @@ namespace StashBoard
 				}
 			}
 			if (removed.Count > 0)
-			{
 				StashBoardPlugin.Log.LogInfo(e.DisplayName + ": removed part(s) the item added by itself on top of the stored ones: " + string.Join(", ", removed.ToArray()) + ".");
-				StartCoroutine(RefitLater(d, 0.1f, false));
-			}
+			return removed.Count;
 		}
 
 		private static string Names(List<FVRPhysicalObject> l)
@@ -6975,6 +7198,7 @@ namespace StashBoard
 			o.transform.localPosition = lpos;
 			_displayed[e.Id] = d;
 			_displayedByObj[o] = d;
+			RegisterParts(o); // touched anywhere, it is taken whole
 			KeepOffMovementLayers(d);
 			AddItemPointables(d);
 			PlaceCardHit(d);
@@ -7082,7 +7306,11 @@ namespace StashBoard
 				t += Time.unscaledDeltaTime;
 				yield return null;
 			}
-			if (d.Obj != null && _displayed.ContainsKey(d.Entry.Id)) KeepOffMovementLayers(d); // parts that appeared later
+			if (d.Obj != null && _displayed.ContainsKey(d.Entry.Id))
+			{
+				KeepOffMovementLayers(d); // parts that appeared later
+				RegisterParts(d.Obj);
+			}
 			Refit(d, checkFit);
 		}
 
@@ -7652,6 +7880,7 @@ namespace StashBoard
 			SaveNow();
 			_displayed.Remove(d.Entry.Id);
 			_displayedByObj.Remove(d.Obj);
+			UnregisterParts(d.Obj); // its parts work again
 			_missingParts.Remove(d.Entry.Id);
 			RemoveSlot(d.Entry);
 			RemoveItemPointables(d);
@@ -7979,9 +8208,13 @@ namespace StashBoard
 
 		// ---------- game pointer callbacks (called from the hands' Update) ----------
 
-		public void OnPointed(BoardPointable p, FVRViveHand hand)
+		/// <summary>
+		/// The pointer is on a part of this board (the game's pointer, or the board's own with the grab-laser button held).
+		/// True if it points at something (an item, a usable button or handle): its beam shows lit.
+		/// </summary>
+		public bool OnPointed(BoardPointable p, FVRViveHand hand)
 		{
-			if (_closing || p == null || hand == null) return;
+			if (_closing || p == null || hand == null) return false;
 			int hi = HandIndex(hand);
 			Vector3 hitWorld;
 			Vector3 hitLocal;
@@ -7996,15 +8229,18 @@ namespace StashBoard
 					b.Hover = true;
 					HoverBuzz(hi, hand, b);
 					if (hand.Input.TriggerDown) Press(b, hand);
+					return true;
 				}
-				return;
+				return false;
 			}
 
 			bool onGrid = p.Kind == BoardPointable.PointKind.Slot || p.Kind == BoardPointable.PointKind.Surface;
 			if (onGrid && hit) SlotHoverBuzz(hi, hand, hitLocal);
 			StashEntry pointed = p.Kind == BoardPointable.PointKind.Slot ? p.Target as StashEntry : (onGrid && hit ? EntryAt(hitLocal) : null);
+			bool on = false;
 			if (pointed != null && _slots.ContainsKey(pointed.Id))
 			{
+				on = true;
 				_tooltipEntry = pointed;
 				_tooltipLocal = hit ? hitLocal : _tooltipLocal;
 				_tooltipFrame = Time.frameCount;
@@ -8012,12 +8248,12 @@ namespace StashBoard
 				{
 					// open on another board: trigger / grip moves the page here
 					if (hand.Input.GripDown || hand.Input.TriggerDown) TakeOver(pointed, hand);
-					return;
+					return true;
 				}
 				if (_trashMode && hand.Input.TriggerDown)
 				{
 					DeleteEntry(pointed);
-					return;
+					return true;
 				}
 				// Grip while the name window shows: take the item out into this hand
 				if (hand.Input.GripDown && _displayed.ContainsKey(pointed.Id))
@@ -8030,7 +8266,7 @@ namespace StashBoard
 					StartCoroutine(LoadOnDemand(pointed, hand));
 			}
 
-			if (_dragHand >= 0 || b == null || !Usable(b)) return;
+			if (_dragHand >= 0 || b == null || !Usable(b)) return on;
 			b.Hover = true;
 			HoverBuzz(hi, hand, b);
 			if (b.IsHandle)
@@ -8041,6 +8277,7 @@ namespace StashBoard
 			{
 				Press(b, hand);
 			}
+			return true;
 		}
 
 		/// <summary>Press once per frame even if both the pointer and a touching hand report it.</summary>
@@ -8048,7 +8285,7 @@ namespace StashBoard
 		{
 			if (b.LastPressFrame == Time.frameCount) return;
 			b.LastPressFrame = Time.frameCount;
-			if (_dropdownOpen && b.Layer == 0 && b != _groupButton) CloseDropdown();
+			if (_dropdownOpen && b.Layer == 0 && b != (_ddAnchor ?? _groupButton)) CloseDropdown();
 			try { b.OnPress(); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Button " + b.Name + " failed: " + ex); }
 		}
@@ -8223,6 +8460,7 @@ namespace StashBoard
 
 		private void LogPerf(string span)
 		{
+			if (IsMini) return; // the board's own line covers it
 			string sys = Perf.SystemText();
 			StashBoardPlugin.Log.LogInfo("Perf (" + span + "): StashBoard " + Mathf.Max(0f, _frameMsAvg).ToString("0.00", CultureInfo.InvariantCulture) + " ms/frame (max "
 				+ _frameMsPeak.ToString("0.00", CultureInfo.InvariantCulture) + " ms); game frames max " + _gameMsPeak.ToString("0", CultureInfo.InvariantCulture)
@@ -8276,8 +8514,17 @@ namespace StashBoard
 			if (_statText != null && Time.unscaledTime >= _statNext) UpdateStatPanel();
 			MeasureItemSizes();
 			if (_closing) return;
+			if (IsMini && _miniParent != null && _trashMode != _miniParent._trashMode)
+			{
+				// the board's TRASH MODE
+				_trashMode = _miniParent._trashMode;
+				if (_trashFx != null) _trashFx.SetActive(_trashMode);
+			}
 			UpdateMultiBoard();
 			UpdateTablePose();
+			UpdateVisePose();
+			UpdateVise();
+			if (_clearTableAskUntil > 0f && Time.unscaledTime > _clearTableAskUntil) SetClearTableAsk(false);
 			FVRMovementManager mm = GM.CurrentMovementManager;
 			if (mm == null || mm.Hands == null) return;
 
@@ -8381,6 +8628,7 @@ namespace StashBoard
 				}
 				if (_closing) return; // CLOSE was pressed
 			}
+			UpdateMini();
 
 			foreach (BoardButton b in _buttons)
 			{
@@ -8462,11 +8710,21 @@ namespace StashBoard
 				title = placing.HeadTitle;
 				sub = placing.HeadSub;
 			}
+			else if (_miniBoard != null && _miniBoard._pubFrame >= Time.frameCount - 1)
+			{
+				// the side panel's small page view: what is held over it / pointed at there
+				title = _miniBoard._pubTitle;
+				sub = _miniBoard._pubSub;
+				titleColor = _miniBoard._pubTitleColor;
+				subColor = _miniBoard._pubSubColor;
+			}
 			else if (_trashMode)
 			{
 				title = "TRASH MODE";
 				titleColor = new Color(1f, 0.45f, 0.38f, 1f);
-				if (!pointing) sub = "Pull the trigger on an item to delete it.  -PAGE deletes a page with its items.";
+				if (!pointing) sub = Ja
+					? (PointerAlways ? "アイテムを指すか手を寄せて" : "B / Y を押して指すか手を寄せて") + "トリガーで削除。  -PAGE：ページごと削除。"
+					: (PointerAlways ? "Point at or reach an item" : "Hold B / Y and point, or reach an item") + ": trigger deletes it.  -PAGE: a page and its items.";
 				else
 				{
 					if (!HeaderCached(_tooltipEntry, true)) _hdrSub = "Pull the trigger to DELETE:  " + NameOf(_tooltipEntry);
@@ -8527,6 +8785,19 @@ namespace StashBoard
 				}
 				sub = _idleSub;
 				subColor = new Color(_pal.Muted.r, _pal.Muted.g, _pal.Muted.b, 0.8f);
+			}
+			if (IsMini)
+			{
+				// no top display of its own: the board shows it
+				if (placing != null || pointing)
+				{
+					_pubTitle = title;
+					_pubSub = sub;
+					_pubTitleColor = titleColor;
+					_pubSubColor = subColor;
+					_pubFrame = Time.frameCount;
+				}
+				return;
 			}
 			if (_rightColW > 0f && title.Length > 0)
 			{
@@ -8739,8 +9010,11 @@ namespace StashBoard
 
 		// ---------- empty hand: touch buttons / handles, own laser fallback ----------
 
-		/// <summary>The button or handle a hand at lp (board local) touches; the one nearest to the player wins.</summary>
-		private BoardButton FindTarget(Vector3 lp, float margin)
+		/// <summary>
+		/// The button or handle a hand at lp (board local) touches (touch), or the pointer's hit at lp is on; the one nearest to
+		/// the player wins. A handle is touched only by a hand as close as for grabbing a thing (TouchReach from its body).
+		/// </summary>
+		private BoardButton FindTarget(Vector3 lp, float margin, bool touch)
 		{
 			BoardButton best = null;
 			foreach (BoardButton b in _buttons)
@@ -8755,7 +9029,15 @@ namespace StashBoard
 			if (_modal != ModalKind.None) return null;
 			foreach (BoardButton b in _handles)
 			{
-				if (b.Mode == HandleMode.TableHeight || b.Mode == HandleMode.TableSlide) continue; // checked on their own (not on the board)
+				if (b.Mode == HandleMode.TableHeight || b.Mode == HandleMode.TableSlide || IsViseMode(b.Mode)) continue; // checked on their own (not on the board)
+				if (touch)
+				{
+					if (b.Root == null || b.Renderer == null) continue;
+					Vector3 half = b.Renderer.transform.localScale / 2f + Vector3.one * (TouchReach / Mathf.Max(0.001f, _scale));
+					Vector3 d = lp - b.Root.localPosition;
+					if (Mathf.Abs(d.x) < half.x && Mathf.Abs(d.y) < half.y && Mathf.Abs(d.z) < half.z) return b;
+					continue;
+				}
 				if (lp.z * _scale < -0.15f || lp.z * _scale > 0.08f) continue;
 				if (Mathf.Abs(lp.x - b.LocalPos.x) < b.Size.x / 2f + margin * 2f && Mathf.Abs(lp.y - b.LocalPos.y) < b.Size.y / 2f + margin * 2f) return b;
 			}
@@ -8775,33 +9057,48 @@ namespace StashBoard
 			{
 				ContinueDrag(hs, hand);
 				UpdateTablePose(); // the table moves with the board in the same frame
+				UpdateVisePose();
 				return;
 			}
 
 			// Touching a button or handle with the hand
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
-			BoardButton target = FindTarget(lp, 0.015f * _ui);
+			BoardButton target = FindTarget(lp, 0.015f * _ui, true);
 			bool remote = false;
 			Vector3 hitWorld = Vector3.zero;
 
-			// Own laser, only when the game's pointer cannot be used
+			// Right in front of the grid: an item there is taken by hand (before any pointer)
+			if (target == null && _modal == ModalKind.None && TakeByHand(i, hand))
+			{
+				HideLaser(hs);
+				return;
+			}
+
+			// Own laser, only when the game's pointer cannot be used. On the grid it works as the game's would
+			// (POINTER: always, or with the grab laser's button held); buttons and handles always.
 			if (target == null && _pointLayer < 0)
 			{
 				Vector3 hitLocal;
 				if (PointerRay(hand, out hitLocal, out hitWorld) && InBoardArea(hitLocal) && transform.InverseTransformPoint(hand.Input.OneEuroPointingPos).z * _scale < -0.02f)
 				{
-					target = FindTarget(new Vector3(hitLocal.x, hitLocal.y, _modal != ModalKind.None ? -0.24f : -0.002f), 0.004f * _ui);
-					ShowLaser(hs, hand.Input.OneEuroPointingPos, hitWorld, target != null);
-					remote = true;
-					if (_modal == ModalKind.None) SlotHoverBuzz(i, hand, hitLocal);
-					StashEntry e = _modal == ModalKind.None ? EntryAt(hitLocal) : null;
-					if (e != null && _slots.ContainsKey(e.Id))
+					target = FindTarget(new Vector3(hitLocal.x, hitLocal.y, _modal != ModalKind.None ? -0.24f : -0.002f), 0.004f * _ui, false);
+					bool onGrid = _modal == ModalKind.None && Mathf.Abs(hitLocal.x) <= _bw / 2f && Mathf.Abs(hitLocal.y) <= _bh / 2f;
+					if (target == null && onGrid && ((!PointerAlways && !GrabLaserHeld(hand)) || HandAtGrid(hand))) HideLaser(hs);
+					else
 					{
-						_tooltipEntry = e;
-						_tooltipLocal = hitLocal;
-						_tooltipFrame = Time.frameCount;
-						if (_viewOnly && (hand.Input.TriggerDown || hand.Input.GripDown)) { TakeOver(e, hand); return; }
-						if (_trashMode && hand.Input.TriggerDown) { DeleteEntry(e); return; }
+						ShowLaser(hs, hand.Input.OneEuroPointingPos, hitWorld, target != null);
+						remote = true;
+						if (onGrid) SlotHoverBuzz(i, hand, hitLocal);
+						StashEntry e = onGrid ? EntryAt(hitLocal) : null;
+						if (e != null && _slots.ContainsKey(e.Id))
+						{
+							_tooltipEntry = e;
+							_tooltipLocal = hitLocal;
+							_tooltipFrame = Time.frameCount;
+							if (_viewOnly && (hand.Input.TriggerDown || hand.Input.GripDown)) { TakeOver(e, hand); return; }
+							if (_trashMode && hand.Input.TriggerDown) { DeleteEntry(e); return; }
+							if (hand.Input.GripDown && _displayed.ContainsKey(e.Id)) { _retrieveHand = hand; _retrieveEntry = e; return; }
+						}
 					}
 				}
 				else HideLaser(hs);
@@ -8853,6 +9150,7 @@ namespace StashBoard
 				_dragTablePlane = new Plane(Vector3.up, _dragPivot);
 				_dragTableStartPos = remote ? PointerPlanePoint(hand, _dragTablePlane, _dragPivot) : HandPoint(hand);
 			}
+			else if (IsViseMode(part.Mode)) StartViseDrag(hand, remote, part);
 			_dragPlane = new Plane(transform.forward, transform.position);
 		}
 
@@ -8886,6 +9184,12 @@ namespace StashBoard
 				Vector3 f = FlatForward();
 				transform.position = _dragStartPos + f * Vector3.Dot(p - _dragTableStartPos, f);
 				UpdateTablePose();
+				HideLaser(hs);
+				return;
+			}
+			if (IsViseMode(mode))
+			{
+				ContinueViseDrag(hand, mode);
 				HideLaser(hs);
 				return;
 			}
@@ -9038,9 +9342,8 @@ namespace StashBoard
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
 			string heldName = o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name;
 
-			// Over the trash bin: let go = delete
-			float bm = 0.03f * _ui;
-			if (_panelOpen && Mathf.Abs(lp.x - _binCenter.x) < _binSize.x / 2f + bm && Mathf.Abs(lp.y - _binCenter.y) < _binSize.y / 2f + bm && lp.z * _scale > -0.35f && lp.z * _scale < 0.10f)
+			// The hand at the trash bin: let go = delete
+			if (HandAtBin(lp))
 			{
 				HideGhost(hs);
 				if (hs.GhostFor != o) { DestroyGhost(hs); hs.GhostFor = o; }
@@ -9049,8 +9352,9 @@ namespace StashBoard
 				return null;
 			}
 
-			// The item counts as over the grid when any part of it is at the board's face (a muzzle pushed in works),
-			// or when the hand is; it goes where the item itself is (its middle, seen straight on the board)
+			// The item counts as over the grid when any part of it is at the board's face (a muzzle pushed in works);
+			// it goes where that part is (the middle of what is at the face, seen straight on the board).
+			// The side panel's small page view is a board of its own, judged the same way: it takes the item when that middle is over it.
 			if (lp.z * _scale < -2.0f || lp.z * _scale > 1.0f)
 			{
 				HideGhost(hs);
@@ -9067,8 +9371,14 @@ namespace StashBoard
 				}
 				mb = hs.MeasuredBounds;
 			}
+
 			Vector3 itemMid;
-			if (!ItemAtGrid(o, mb, out itemMid))
+			if (!IsMini && _miniBoard != null && !_miniBoard._closing && _miniBoard.ItemAtGridNow(o, mb, out itemMid))
+			{
+				HideGhost(hs);
+				return null;
+			}
+			if (!ItemAtGridNow(o, mb, out itemMid))
 			{
 				HideGhost(hs);
 				if (Mathf.Abs(lp.z * _scale) < 0.25f && Mathf.Abs(lp.x) < _bw / 2f && Mathf.Abs(lp.y) < _bh / 2f)
@@ -9449,30 +9759,87 @@ namespace StashBoard
 		private const float ReachSmall = 0.05f, ReachLong = 0.17f, ReachSmallLen = 0.25f, ReachLongLen = 0.60f;
 
 		/// <summary>
-		/// mid = the middle of the held item (board local). True when that middle is over the grid (not below it, where the
-		/// table is) and the item's nearest part is at the grid's face: within ReachSmall - ReachLong in front of it, or through it.
+		/// mid = the middle of the part of the held item that is at the grid's face (board local): within ReachSmall - ReachLong
+		/// in front of it, or through it. Held flat against the grid that is the whole item; pushed in muzzle first, the end
+		/// that touches it. True when such a part exists and its middle is over the grid (not below it, where the table is).
 		/// </summary>
-		private bool ItemAtGrid(FVRPhysicalObject o, Bounds lb, out Vector3 mid)
+		/// <summary>
+		/// Is any part of the item at the board's face (a little in front of it, or pushed into it)? mid = the middle of those
+		/// parts (board local): where the item counts as being (the grid, the bin).
+		/// </summary>
+		private bool AtFace(FVRPhysicalObject o, Bounds lb, out Vector3 mid)
 		{
 			Transform t = o.transform;
 			Matrix4x4 toBoard = transform.worldToLocalMatrix * Matrix4x4.TRS(t.position, t.rotation, Vector3.one);
 			mid = toBoard.MultiplyPoint3x4(lb.center);
-			float side = 0.03f / _scale; // a little past the grid's left, right and top edge; nothing below it
-			if (mid.x < -_bw / 2f - side || mid.x > _bw / 2f + side || mid.y < -_bh / 2f || mid.y > _bh / 2f + side) return false;
 			Vector3 s = lb.size;
 			float len = Mathf.Max(s.x, Mathf.Max(s.y, s.z));
 			float reach = Mathf.Lerp(ReachSmall, ReachLong, Mathf.InverseLerp(ReachSmallLen, ReachLongLen, len));
-			Vector3 c = lb.center, e = lb.extents;
-			for (int i = 0; i < 8; i++)
+			// points through the item's box, about every 5 cm (corners included): the ones at the face give the middle
+			int nx = SampleCount(s.x), ny = SampleCount(s.y), nz = SampleCount(s.z);
+			Vector3 min = lb.min;
+			Vector3 sum = Vector3.zero;
+			int n = 0;
+			for (int ix = 0; ix < nx; ix++)
+				for (int iy = 0; iy < ny; iy++)
+					for (int iz = 0; iz < nz; iz++)
+					{
+						Vector3 p = toBoard.MultiplyPoint3x4(new Vector3(
+							min.x + s.x * ix / (nx - 1),
+							min.y + s.y * iy / (ny - 1),
+							min.z + s.z * iz / (nz - 1)));
+						float z = p.z * _scale; // negative = in front of the face
+						if (z < -reach || z > WellDepth) continue;
+						sum += p;
+						n++;
+					}
+			if (n == 0) return false;
+			mid = sum / n;
+			return true;
+		}
+
+		// AtFace once per frame and item (the board asks its side panel's small page too)
+		private FVRPhysicalObject _atFaceObj;
+		private int _atFaceFrame = -1;
+		private bool _atFaceResult;
+		private Vector3 _atFaceMid;
+
+		private bool AtFaceNow(FVRPhysicalObject o, Bounds lb, out Vector3 mid)
+		{
+			if (_atFaceFrame != Time.frameCount || _atFaceObj != o)
 			{
-				Vector3 p = toBoard.MultiplyPoint3x4(new Vector3(
-					c.x + ((i & 1) == 0 ? -e.x : e.x),
-					c.y + ((i & 2) == 0 ? -e.y : e.y),
-					c.z + ((i & 4) == 0 ? -e.z : e.z)));
-				float z = p.z * _scale; // negative = in front of the face
-				if (z >= -reach && z <= WellDepth) return true;
+				_atFaceFrame = Time.frameCount;
+				_atFaceObj = o;
+				_atFaceResult = AtFace(o, lb, out _atFaceMid);
 			}
-			return false;
+			mid = _atFaceMid;
+			return _atFaceResult;
+		}
+
+		/// <summary>The item is at the face over the grid: the middle of what is at the face (mid) is over it.</summary>
+		private bool ItemAtGridNow(FVRPhysicalObject o, Bounds lb, out Vector3 mid)
+		{
+			if (!AtFaceNow(o, lb, out mid)) return false;
+			float side = 0.03f / _scale; // a little past the grid's left, right and top edge; nothing below it
+			return !(mid.x < -_bw / 2f - side || mid.x > _bw / 2f + side || mid.y < -_bh / 2f || mid.y > _bh / 2f + side);
+		}
+
+		/// <summary>
+		/// The hand (board local lp) is at the trash bin: over it (or up to 3 cm past its edges), at most 15 cm in front of it or
+		/// 10 cm behind its face. Only the hand counts, not the size of what it holds.
+		/// </summary>
+		private bool HandAtBin(Vector3 lp)
+		{
+			if (!_panelOpen || IsMini) return false;
+			float m = 0.03f / Mathf.Max(0.01f, _scale);
+			float z = lp.z * _scale;
+			return Mathf.Abs(lp.x - _binCenter.x) < _binSize.x / 2f + m && Mathf.Abs(lp.y - _binCenter.y) < _binSize.y / 2f + m
+				&& z > -0.15f && z < 0.10f;
+		}
+
+		private static int SampleCount(float size)
+		{
+			return Mathf.Clamp(Mathf.CeilToInt(size / 0.05f) + 1, 2, 13);
 		}
 
 		/// <summary>A hand (board local) over the grid, close to it: not below the grid, where the table is.</summary>
