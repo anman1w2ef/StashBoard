@@ -220,6 +220,35 @@ namespace StashBoard
 
 		private static FieldInfo _grabHit;
 		private static bool _grabHitLooked;
+		// Direct access to the hand's hit (FieldInfo.GetValue / SetValue would box the struct every frame); null: FieldInfo is used
+		private static Func<FVRViveHand, RaycastHit> _getGrabHit;
+		private static Action<FVRViveHand, RaycastHit> _setGrabHit;
+
+		private static void MakeGrabHitAccess(FieldInfo f)
+		{
+			try
+			{
+				DynamicMethod get = new DynamicMethod("StashBoard_GetGrabHit", typeof(RaycastHit), new[] { typeof(FVRViveHand) }, typeof(FVRViveHand), true);
+				ILGenerator il = get.GetILGenerator();
+				il.Emit(OpCodes.Ldarg_0);
+				il.Emit(OpCodes.Ldfld, f);
+				il.Emit(OpCodes.Ret);
+				DynamicMethod set = new DynamicMethod("StashBoard_SetGrabHit", null, new[] { typeof(FVRViveHand), typeof(RaycastHit) }, typeof(FVRViveHand), true);
+				il = set.GetILGenerator();
+				il.Emit(OpCodes.Ldarg_0);
+				il.Emit(OpCodes.Ldarg_1);
+				il.Emit(OpCodes.Stfld, f);
+				il.Emit(OpCodes.Ret);
+				_getGrabHit = (Func<FVRViveHand, RaycastHit>)get.CreateDelegate(typeof(Func<FVRViveHand, RaycastHit>));
+				_setGrabHit = (Action<FVRViveHand, RaycastHit>)set.CreateDelegate(typeof(Action<FVRViveHand, RaycastHit>));
+			}
+			catch (Exception ex)
+			{
+				_getGrabHit = null;
+				_setGrabHit = null;
+				StashBoardPlugin.Detail("Grab laser: direct access to the hand's hit not made (" + ex.Message + "); using reflection.");
+			}
+		}
 
 		/// <summary>
 		/// After the game's 3 m cast. Nothing found: a longer cast that only counts the board's items. Then the board decides where the
@@ -236,9 +265,10 @@ namespace StashBoard
 					_grabHitLooked = true;
 					_grabHit = typeof(FVRViveHand).GetField("m_grabHit", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 					if (_grabHit == null) StashBoardPlugin.Log.LogWarning("Grab laser: the hand's hit field was not found; the laser reaches 3 m as usual.");
+					else if (_grabHit.FieldType == typeof(RaycastHit)) MakeGrabHitAccess(_grabHit);
 				}
 				if (_grabHit == null) return hit;
-				RaycastHit cur = hit ? (RaycastHit)_grabHit.GetValue(hand) : default(RaycastHit);
+				RaycastHit cur = !hit ? default(RaycastHit) : _getGrabHit != null ? _getGrabHit(hand) : (RaycastHit)_grabHit.GetValue(hand);
 				if (!hit)
 				{
 					Vector3 origin = hand.Input.OneEuroPointingPos;
@@ -252,7 +282,11 @@ namespace StashBoard
 				}
 				RaycastHit use;
 				bool ok = Board.GrabLaserOnBoard(hand, hit, cur, out use);
-				if (ok) _grabHit.SetValue(hand, use);
+				if (ok)
+				{
+					if (_setGrabHit != null) _setGrabHit(hand, use);
+					else _grabHit.SetValue(hand, use);
+				}
 				return ok;
 			}
 			catch (Exception)
@@ -358,6 +392,73 @@ namespace StashBoard
 		{
 			try { Board.ReadSaveMarker(f, false, false); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Could not read the board from the save: " + ex.Message); }
+		}
+	}
+
+	/// <summary>
+	/// Items on a board take no damage: a round struck hard (a tomahawk on its primer) would cook off and be destroyed, a jerry
+	/// can, Molotov, banger or lit fuse could go off. Patched by hand: every item class of the game with its own Damage, and the parts
+	/// of items that take damage themselves (fuses, match heads ...). Items of other mods that are game classes (rounds, cans ...)
+	/// are covered too.
+	/// </summary>
+	internal static class DamagePatches
+	{
+		private static readonly string[] ItemParts =
+		{
+			"FVRFuse", "FVRFuseContact", "FVRMatchhead", "HairsprayIgnitionTrigger", "BangSnapFlameTrigger", "FlintlockFlashPan",
+			"FlintlockDamageableSensor", "MF2_StickyBomb", "MF2_Demonade", "PyroSplodeyPack", "CannonFiringSensor", "HandgunGiantFiringPin",
+			"SimpleLauncherFireOnDamage"
+		};
+
+		/// <summary>Returns how many Damage methods were patched.</summary>
+		public static int Apply(Harmony h)
+		{
+			HarmonyMethod skip = new HarmonyMethod(typeof(DamagePatches).GetMethod("SkipOnBoard", BindingFlags.Static | BindingFlags.NonPublic));
+			Type[] types;
+			try { types = typeof(FVRPhysicalObject).Assembly.GetTypes(); }
+			catch (ReflectionTypeLoadException ex) { types = ex.Types; }
+			int n = 0;
+			foreach (Type t in types)
+			{
+				if (t == null || !typeof(Component).IsAssignableFrom(t)) continue;
+				if (!typeof(FVRPhysicalObject).IsAssignableFrom(t) && Array.IndexOf(ItemParts, t.Name) < 0) continue;
+				MethodInfo m;
+				try { m = t.GetMethod("Damage", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, new[] { typeof(Damage) }, null); }
+				catch (Exception) { continue; }
+				if (m == null || m.IsAbstract) continue;
+				try
+				{
+					h.Patch(m, skip, null, null, null);
+					n++;
+				}
+				catch (Exception ex)
+				{
+					StashBoardPlugin.Log.LogWarning("Could not keep " + t.Name + " safe from damage on the board: " + ex.Message);
+				}
+			}
+			// a round already cooking off (fire ...) does not go off on a board either
+			HarmonyMethod noSplode = new HarmonyMethod(typeof(DamagePatches).GetMethod("SkipSplode", BindingFlags.Static | BindingFlags.NonPublic));
+			foreach (MethodInfo m in typeof(FVRFireArmRound).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+			{
+				if (m.Name != "Splode" && m.Name != "SplodeMeFrom") continue;
+				try { h.Patch(m, noSplode, null, null, null); }
+				catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Could not keep rounds on the board from cooking off: " + ex.Message); }
+			}
+			return n;
+		}
+
+		private static bool SkipOnBoard(Component __instance)
+		{
+			return !Board.ProtectedOnBoard(__instance);
+		}
+
+		private static readonly FieldInfo CookingOff = typeof(FVRFireArmRound).GetField("isCookingOff", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+		private static bool SkipSplode(FVRFireArmRound __instance)
+		{
+			if (!Board.ProtectedOnBoard(__instance)) return true;
+			if (CookingOff != null) CookingOff.SetValue(__instance, false); // not again next frame
+			return false;
 		}
 	}
 }

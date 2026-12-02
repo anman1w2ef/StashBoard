@@ -637,7 +637,7 @@ namespace StashBoard
 			{
 				StashVise vd = ViseData;
 				vd.On = vd.On > 0 ? 0 : 1;
-				SaveNow();
+				SaveSoon();
 				if (vd.On > 0)
 				{
 					if (_viseRoot == null) BuildVise(); // another open board may show it instead
@@ -647,9 +647,11 @@ namespace StashBoard
 			}, false);
 			vb.Lit = on;
 			y -= OptRowH * u * 1.25f;
+			BeginRows();
 			OptionRow("Left / right", lx, y, pm, out _optVisePos, () => StepVise(-0.05f, 0f), () => StepVise(0.05f, 0f), () => SetVise(0f, CurViseOut()));
 			y -= OptRowH * u;
 			OptionRow("Toward you", lx, y, pm, out _optViseOut, () => StepVise(0f, -0.05f), () => StepVise(0f, 0.05f), () => SetVise(CurViseX(), 0f));
+			EndRows(!on);
 			_optMsg.text = L("All sets.", "全セット共通。");
 			UpdateViseTexts();
 		}
@@ -688,7 +690,7 @@ namespace StashBoard
 				vd.X = Mathf.Clamp(x, -3f, 3f);
 				vd.Out = ClampViseOut(o);
 			}
-			SaveNow();
+			SaveSoon();
 			UpdateViseTexts();
 		}
 
@@ -755,7 +757,7 @@ namespace StashBoard
 				FVRPhysicalObject p = _vp;
 				ReleaseVise(true);
 				if (p.transform.parent != null) p.SetParentage(null);
-				Flash("Platform taken out of the vise");
+				Flash(L("Platform taken out of the vise", "プラットフォームをバイスから外しました"));
 				return;
 			}
 			if (_viseRoot == null || _closing)
@@ -832,7 +834,7 @@ namespace StashBoard
 			if (Mathf.Abs(r - vd.Radius) > 0.001f)
 			{
 				vd.Radius = r;
-				SaveNow();
+				SaveSoon();
 			}
 			if (_viseRoot != null && Mathf.Abs(r - _viseR) > 0.004f && !(_dragHand >= 0 && _dragButton != null && IsViseMode(_dragButton.Mode)))
 			{
@@ -900,7 +902,7 @@ namespace StashBoard
 			_viseGunStored = ViseEntry(1); // a stored gun that never made it onto the last platform
 			_viseGunDueFrame = Time.frameCount + 1;
 			StashBoardPlugin.Log.LogInfo("Vise: " + Named(found) + " set in the vise.");
-			Flash("Platform set in the vise");
+			Flash(L("Platform set in the vise", "プラットフォームをバイスにはめました"));
 			SnapshotVise(); // stored from now on (a scene save leaves it out)
 		}
 
@@ -938,7 +940,7 @@ namespace StashBoard
 				if (vd.Items.Count != keep.Count || (keep.Count > 0 && vd.Items[0] != keep[0]))
 				{
 					vd.Items = keep;
-					SaveNow();
+					SaveSoon();
 				}
 			}
 			_viseGunStored = null;
@@ -975,7 +977,7 @@ namespace StashBoard
 			}
 			else if (_viseGunStored != null) l.Add(_viseGunStored); // not on the platform yet: stays stored
 			ViseData.Items = l;
-			SaveNow();
+			SaveSoon();
 			_viseSeenGun = GunOnPlatform();
 			_viseSeenChanged = false;
 			return true;
@@ -1120,7 +1122,7 @@ namespace StashBoard
 			{
 				_viseFailed.Add(e.Id);
 				StashBoardPlugin.Log.LogWarning("Vise: " + e.DisplayName + " not loaded, missing mod(s): " + string.Join(", ", MissingMods(absent).ToArray()) + ". The stored data is kept.");
-				Flash(e.DisplayName + ": missing mods");
+				Flash(e.DisplayName + L(": missing mods", "：必要な mod がありません"));
 				return;
 			}
 			SpawnRequest req = new SpawnRequest { Entry = e, Started = Time.realtimeSinceStartup, Modular = LooksModular(e), Owner = this, File = vf, Vise = true };

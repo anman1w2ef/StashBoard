@@ -96,6 +96,20 @@ namespace StashBoard
 			return root;
 		}
 
+		/// <summary>
+		/// An item shown on a board, or a part of one (an attachment, a fuse or match head on it): it takes no damage there. A round
+		/// struck hard would cook off (fire, its brass destroyed), a jerry can or a lit fuse could go off.
+		/// </summary>
+		public static bool ProtectedOnBoard(Component c)
+		{
+			if (c == null || All.Count == 0) return false;
+			FVRPhysicalObject o = c as FVRPhysicalObject;
+			if (o == null) o = c.GetComponentInParent<FVRPhysicalObject>();
+			if (o == null) return false;
+			if (!o.IsHeld && IsShownAnywhere(o)) return true;
+			return ShownItemOfPart(o) != null;
+		}
+
 		/// <summary>What the hand gets when it reaches io: for a part of an item on a board, that whole item.</summary>
 		public static FVRInteractiveObject WholeItemFor(FVRInteractiveObject io)
 		{

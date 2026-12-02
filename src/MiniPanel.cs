@@ -5,7 +5,7 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// The side panel's small page view (MINI PAGE / NONE at the panel's top). Top to bottom: the set (a drop-down list like
+	/// The side panel's small page view (MINI PAGE / OFF at the panel's top). Top to bottom: the set (a drop-down list like
 	/// the board's), the page (&lt; &gt;), and the page itself: a board of its own (a child of this one, without panel, page bar,
 	/// handles, table or vise), shown small. Its items are the real items, made smaller; they are stored, taken and placed as
 	/// on any board, and a page that is open on another board shows as icons there (as with two boards).
@@ -17,8 +17,8 @@ namespace StashBoard
 		// ---- on the board: the controls, and which set / page the small view shows
 		private float _miniX0, _miniX1, _miniTop, _miniBot; // its area on the panel, above TRASH MODE (board local)
 		private float _miniGridTop;                         // the page: from here down to _miniBot
-		private int _miniView;                              // 1 = MINI PAGE, 0 = NONE
-		private GameObject _miniRoot;                       // the set / page controls (hidden with NONE)
+		private int _miniView;                              // 1 = MINI PAGE, 0 = OFF
+		private GameObject _miniRoot;                       // the set / page controls (hidden with OFF)
 		private BoardButton _miniTabOn, _miniTabOff, _miniSetButton;
 		private TextMesh _miniPageText;
 		private StashGroup _miniGroup;
@@ -40,7 +40,7 @@ namespace StashBoard
 			float th = MiniRowH * u;
 			float yTab = _miniTop - th / 2f;
 			_miniTabOn = AddButton("MINI PAGE", new Vector3(_miniX0 + 0.09f * u, yTab, -0.002f), new Vector2(0.18f * u, th), () => SetMiniView(1), 0, pr);
-			_miniTabOff = AddButton("NONE", new Vector3(_miniX1 - 0.06f * u, yTab, -0.002f), new Vector2(0.12f * u, th), () => SetMiniView(0), 0, pr);
+			_miniTabOff = AddButton("OFF", new Vector3(_miniX1 - 0.06f * u, yTab, -0.002f), new Vector2(0.12f * u, th), () => SetMiniView(0), 0, pr);
 
 			_miniRoot = new GameObject("MiniPage");
 			_miniRoot.transform.SetParent(pr, false);
@@ -59,6 +59,7 @@ namespace StashBoard
 			AttachIcon(AddButton("", new Vector3(_miniX0 + ab.x / 2f, yPage, -0.002f), ab, () => StepMiniPage(-1), 0, mr), _arrowLeft);
 			AttachIcon(AddButton("", new Vector3(_miniX1 - ab.x / 2f, yPage, -0.002f), ab, () => StepMiniPage(1), 0, mr), _arrowRight);
 			_miniPageText = MakeText("MiniPageNo", new Vector3((_miniX0 + _miniX1) / 2f, yPage, -0.003f), 0.0028f * u, TextAnchor.MiddleCenter);
+			_miniPageKey = -1; // a new text: filled in again
 			_miniPageText.fontStyle = FontStyle.Bold;
 			ToParent(_miniPageText.gameObject, mr);
 			_miniGridTop = yPage - th / 2f - 0.010f * u;
@@ -152,6 +153,9 @@ namespace StashBoard
 		}
 
 		/// <summary>Every frame (the board): the small board is there while MINI PAGE is chosen and the panel is open.</summary>
+		private int _miniPageKey = -1;
+		private Palette _miniPageColor;
+
 		private void UpdateMini()
 		{
 			if (IsMini || _miniRoot == null) return;
@@ -173,8 +177,14 @@ namespace StashBoard
 			}
 			string sn = _miniGroup.Name;
 			if (_miniSetButton.Label.text != sn) _miniSetButton.Label.text = sn;
-			string pt = "<size=44><color=#" + ColorUtility.ToHtmlStringRGB(_pal.Muted) + ">PAGE</color></size>  " + (_miniGroup.Pages.IndexOf(_miniPage) + 1) + " / " + _miniGroup.Pages.Count;
-			if (_miniPageText.text != pt) _miniPageText.text = pt;
+			int pk = (_miniGroup.Pages.IndexOf(_miniPage) + 1) * 10007 + _miniGroup.Pages.Count;
+			if (pk != _miniPageKey || (object)_miniPageColor != (object)_pal || _miniPageText.text.Length == 0)
+			{
+				// made again only when the page, the page count or the colors change
+				_miniPageKey = pk;
+				_miniPageColor = _pal;
+				_miniPageText.text = "<size=44><color=#" + ColorUtility.ToHtmlStringRGB(_pal.Muted) + ">PAGE</color></size>  " + (_miniGroup.Pages.IndexOf(_miniPage) + 1) + " / " + _miniGroup.Pages.Count;
+			}
 		}
 
 		/// <summary>

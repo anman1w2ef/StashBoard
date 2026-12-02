@@ -7,9 +7,10 @@ using BepInEx.Configuration;
 namespace StashBoard
 {
 	/// <summary>
-	/// Settings files of 1.0.x had more entries. Read once: where the board opens, its colors and vibration move to their
-	/// new places; the page sets' size and table (taken from this file when a set had none of its own) go into the stash,
-	/// so every profile shows them the same; the rest is dropped. All old entries are then taken out of the file.
+	/// Entries of older settings files, read once. 1.0.x: where the board opens, its colors and vibration move to their new places;
+	/// the page sets' size and table (taken from this file when a set had none of its own) go into the stash, so every profile
+	/// shows them the same; the rest is dropped. Before 1.2.1: PERFORMANCE entries under their old names move to the new ones.
+	/// All old entries are then taken out of the file.
 	/// </summary>
 	internal sealed class OldSettings
 	{
@@ -41,6 +42,13 @@ namespace StashBoard
 			o.Move("Board", "GhostAlpha", StashBoardPlugin.GhostAlpha);
 			o.Move("Board", "FootprintAlpha", StashBoardPlugin.FootprintAlpha);
 			o.Move("Board", "Haptics", StashBoardPlugin.Haptics);
+			// 1.2.1: PERFORMANCE names changed in the game, the file follows (PARALLEL -> LOADING, Pages kept -> How many ...)
+			o.Move("Parallel", "ItemsAtOnce", StashBoardPlugin.ItemsAtOnce);
+			o.Move("Preload", "AroundThose", StashBoardPlugin.AroundThose);
+			o.Move("Memory", "PagesKept", StashBoardPlugin.PagesKept);
+			o.Move("Memory", "OnePerSet", StashBoardPlugin.OnePerSet);
+			o.Move("Icons", "IconFromMB", StashBoardPlugin.IconFromMB);
+			o.Move("Icons", "ModularIcons", StashBoardPlugin.ModularIcons);
 			return o;
 		}
 
@@ -109,7 +117,7 @@ namespace StashBoard
 			{
 				_orphans.Clear();
 				cfg.Save();
-				StashBoardPlugin.Log.LogInfo("Settings file: " + n + " old entr" + (n == 1 ? "y" : "ies") + " taken out (moved to [Spawn], [Color], [Haptics] and the page sets, or no longer used).");
+				StashBoardPlugin.Log.LogInfo("Settings file: " + n + " old entr" + (n == 1 ? "y" : "ies") + " taken out (moved to their new names, or no longer used).");
 			}
 			catch (Exception ex)
 			{

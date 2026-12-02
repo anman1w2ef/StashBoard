@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.2.0";
+		public const string Version = "1.2.1";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.2.0";
+		public const string VersionLabel = "1.2.1";
 
 		internal static ManualLogSource Log;
 		internal static StashStore Store;
@@ -75,17 +75,17 @@ namespace StashBoard
 			Cfg = Config;
 
 			// OPTIONS > PERFORMANCE: one section per tab, keys named like the rows
-			ItemsAtOnce = Config.Bind("Parallel", "ItemsAtOnce", 8, "Items at once: how many items of a page load at the same time (1 - 16). More = the page fills faster, but the game may stutter more while it loads.");
+			ItemsAtOnce = Config.Bind("Loading", "ItemsAtOnce", 8, "Items at once: how many items of a page load at the same time (1 - 16). More = the page fills faster, but the game may stutter more while it loads.");
 			Preload = Config.Bind("Preload", "Preload", true, "Preload: loads the items of nearby pages in the background, so they open faster the first time. What it loads stays in memory until the game restarts. Pauses by itself while the PC has less than 3 GB of memory left.");
 			PagesAround = Config.Bind("Preload", "PagesAround", 1, "Pages around: how many pages before and after the one you are on are loaded ahead (0 - 10).");
 			OtherSets = Config.Bind("Preload", "OtherSets", true, "Other sets: the page each other set opens on (where you left it) is loaded ahead too.");
-			AroundThose = Config.Bind("Preload", "AroundThose", 0, "Around those: with Other sets, how many pages before and after those pages are loaded ahead too (0 - 10).");
+			AroundThose = Config.Bind("Preload", "AroundOtherSets", 0, "Around other sets: with Other sets, how many pages before and after those pages are loaded ahead too (0 - 10).");
 			KeepPages = Config.Bind("Memory", "KeepPages", true, "Keep pages: pages you leave stay ready (hidden), so going back shows them at once.");
-			PagesKept = Config.Bind("Memory", "PagesKept", 3, "Pages kept: how many left pages stay ready (1 - 20); the one left longest ago goes first.");
-			OnePerSet = Config.Bind("Memory", "OnePerSet", true, "One per set: with Keep pages, the page you leave when you switch sets (where that set opens next time) also stays ready, not counted in Pages kept.");
-			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icon from up that are not in memory yet are shown as their item spawner picture. Point at one: trigger loads it, grip loads it into your hand.");
-			IconFromMB = Config.Bind("Icons", "IconFromMB", 150, "Icon from: from how many MB an item is shown as an icon (0 - 5000, steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown.");
-			ModularIcons = Config.Bind("Icons", "ModularIcons", false, "Modular guns as icons: Modular Workshop guns are shown as their item spawner picture until you trigger or grip them, whatever their size. With ModulWorkshop Optimizer their parts load when one appears, which can stop the game for seconds.");
+			PagesKept = Config.Bind("Memory", "HowMany", 3, "How many: how many left pages stay ready (1 - 20); the one left longest ago goes first.");
+			OnePerSet = Config.Bind("Memory", "LastPageOfEachSet", true, "Last page of each set: with Keep pages, the page you leave when you switch sets (where that set opens next time) also stays ready, not counted in How many.");
+			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icons from up that are not in memory yet are shown as their item spawner picture. Point at one: trigger loads it, grip loads it into your hand.");
+			IconFromMB = Config.Bind("Icons", "IconsFromMB", 150, "Icons from: from how many MB an item is shown as an icon (0 - 5000, steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown.");
+			ModularIcons = Config.Bind("Icons", "ModularAsIcons", false, "Modular as icons: Modular Workshop guns are shown as their item spawner picture until you trigger or grip them, whatever their size. With ModulWorkshop Optimizer their parts load when one appears, which can stop the game for seconds.");
 			StatsPanel = Config.Bind("Debug", "StatsPanel", false, "Stats panel: memory, loading and preload figures in a panel left of the board.");
 			MBOnCards = Config.Bind("Debug", "MBOnCards", false, "MB on cards: top left of each card, how heavy the whole item is and the memory added when it loaded (pages then load one item at a time).");
 			DetailedLog = Config.Bind("Debug", "DetailedLog", false, "Detailed log: writes more to the log (item sizes, a performance line every 30 s, stored parts, ammo, slow frames ...). Turn on when reporting a problem.");
@@ -129,12 +129,18 @@ namespace StashBoard
 			TryPatch(h, typeof(GrabLaserPatches), "The grab laser (B / Y) reaches the board's items only up to 3 m");
 			TryPatch(h, typeof(PointerPatches), "The board's pointer always shows; B / Y shows no item names");
 			TryPatch(h, typeof(WholeItemPatches), "Parts of items on the board (stocks, bolts, attachments) can be moved while stored");
+			try
+			{
+				int dn = DamagePatches.Apply(h);
+				Detail("Items on a board take no damage (" + dn + " item classes).");
+			}
+			catch (Exception ex) { Log.LogError("Harmony patch DamagePatches failed (items on the board can be damaged, rounds can cook off): " + ex); }
 			TryPatch(h, typeof(SceneSavePatches), "The board is not saved / loaded with scene saves");
 			TryPatch(h, typeof(MountFixPatches), "Attachments may land on the wrong mount when a gun's mounts differ from when it was stored");
 			try { MountFix.Apply(h); }
 			catch (Exception ex) { Log.LogError("Harmony patch MountFix failed (attachments may land on the wrong mount; a failed load is not cleaned up): " + ex); }
 
-			WristMenuAPI.Buttons.Add(new WristMenuButton("Stash Board", OnWristButton));
+			WristMenuAPI.Buttons.Add(new WristMenuButton("StashBoard", OnWristButton));
 			Log.LogInfo(PluginName + " " + VersionLabel + " loaded.");
 		}
 

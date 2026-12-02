@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using FistVR;
 using UnityEngine;
 
@@ -51,7 +52,7 @@ namespace StashBoard
 				BoardButton b = DialogButton(names[k], new Vector3((-0.025f + 0.21f * k) * u, y, -0.003f), new Vector2(bw, OptBtnH * u), () =>
 				{
 					StashBoardPlugin.Store.Data.PointerMode = mk;
-					SaveNow();
+					SaveSoon();
 					ShowOptions(PointerTab);
 				}, false);
 				b.Lit = (always ? 1 : 0) == k;
@@ -302,6 +303,8 @@ namespace StashBoard
 			return true;
 		}
 
+		private static readonly List<Collider> _pointColliders = new List<Collider>();
+
 		/// <summary>The item at the pointer's hit on a card or cell (h): the ray's hit on that item's own colliders.</summary>
 		private bool ItemUnderPointer(BoardPointable part, FVRViveHand hand, RaycastHit h, out RaycastHit itemHit)
 		{
@@ -326,11 +329,13 @@ namespace StashBoard
 				Collider cc = d.CardHit.GetComponent<Collider>();
 				if (cc != null && cc.Raycast(ray, out t, FarReach)) { itemHit = t; best = t.distance; found = true; }
 			}
-			foreach (Collider c in d.Obj.GetComponentsInChildren<Collider>())
+			d.Obj.GetComponentsInChildren<Collider>(false, _pointColliders); // a list kept between frames: no new array each frame
+			foreach (Collider c in _pointColliders)
 			{
 				if (c == null || !c.enabled || c.attachedRigidbody == null || c.attachedRigidbody.gameObject != d.Obj.gameObject) continue;
 				if (c.Raycast(ray, out t, FarReach) && t.distance < best) { itemHit = t; best = t.distance; found = true; }
 			}
+			_pointColliders.Clear(); // do not keep the item alive through it
 			return found;
 		}
 

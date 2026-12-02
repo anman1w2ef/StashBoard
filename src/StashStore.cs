@@ -213,7 +213,8 @@ namespace StashBoard
 			}
 		}
 
-		// Saving: the text is made here (fast), the file is written by a background thread, so the game does not wait for the disk.
+		// Saving: the text is made here, the file is written by a background thread, so the game does not wait for the disk.
+		// No line breaks or indents (about 30 % less text to make and write); the game reads it the same way.
 		private readonly object _writeLock = new object();
 		private string _pendingJson;
 		private bool _writerBusy;
@@ -226,7 +227,7 @@ namespace StashBoard
 		{
 			System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
 			string json;
-			try { json = JsonUtility.ToJson(Data, true); }
+			try { json = JsonUtility.ToJson(Data, false); }
 			catch (Exception ex)
 			{
 				StashBoardPlugin.Log.LogError("Failed to save stash: " + ex);
@@ -292,6 +293,9 @@ namespace StashBoard
 			_writeError = null;
 			StashBoardPlugin.Log.LogError("Failed to save stash: " + err);
 		}
+
+		/// <summary>The last file write failed (disk full, file locked ...).</summary>
+		public bool WriteFailed { get { return _lastWriteFailed; } }
 
 		/// <summary>Milliseconds the last file write took in the background; -1 if none yet.</summary>
 		public float LastWriteMs { get { return _lastWriteMs; } }

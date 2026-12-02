@@ -296,6 +296,41 @@ namespace StashBoard
 			return added;
 		}
 
+		/// <summary>
+		/// The rounds held with this one at the size they have when it is full size (fullScale: its own scale then). The game makes each
+		/// at full world size and parents it keeping that size (AddProxy), so one added while the stack is shrunk on a card would show
+		/// too big once the stack is full size again (and too big on the card).
+		/// </summary>
+		public static void FixProxyScale(FVRFireArmRound r, Vector3 fullScale)
+		{
+			if (r == null || r.ProxyRounds == null) return;
+			Vector3 s = new Vector3(1f / Mathf.Max(1e-4f, Mathf.Abs(fullScale.x)), 1f / Mathf.Max(1e-4f, Mathf.Abs(fullScale.y)), 1f / Mathf.Max(1e-4f, Mathf.Abs(fullScale.z)));
+			foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
+				if (p != null && p.GO != null) p.GO.transform.localScale = s;
+		}
+
+		/// <summary>
+		/// The rounds held with this one in a line below it, as the game lays a stack that is not held, but spaced and sized as at full
+		/// size (fullScale: its own scale then). The game places them in world units (PalmingDimensions), so on a stack shown bigger or
+		/// smaller on the board they would end up too close or too far apart, there and later in the hand.
+		/// </summary>
+		public static void LayProxies(FVRFireArmRound r, Vector3 fullScale)
+		{
+			if (r == null || r.ProxyRounds == null || r.ProxyRounds.Count == 0) return;
+			r.UpdateProxyDisplay(); // meshes and materials (the positions are set again below)
+			float sy = Mathf.Max(1e-4f, Mathf.Abs(fullScale.y));
+			Vector3 s = new Vector3(1f / Mathf.Max(1e-4f, Mathf.Abs(fullScale.x)), 1f / sy, 1f / Mathf.Max(1e-4f, Mathf.Abs(fullScale.z)));
+			for (int i = 0; i < r.ProxyRounds.Count; i++)
+			{
+				FVRFireArmRound.ProxyRound p = r.ProxyRounds[i];
+				if (p == null || p.GO == null) continue;
+				Transform t = p.GO.transform;
+				t.localPosition = new Vector3(0f, -r.PalmingDimensions.y * (i + 2) / sy, 0f);
+				t.localRotation = Quaternion.identity;
+				t.localScale = s;
+			}
+		}
+
 		/// <summary>Show only the first "keep" rounds held with this one (the others stay in the stored data).</summary>
 		public static void TrimProxies(FVRFireArmRound r, int keep)
 		{
