@@ -16,14 +16,13 @@ The source here starts with version 1.1.0. Earlier versions (1.0.0, 1.0.1) are a
 
 ## Building
 
-StashBoard is a BepInEx 5 plugin built against .NET Framework 3.5 (Unity 5.6), with Mono `mcs`:
+StashBoard is a BepInEx 5 plugin built against .NET Framework 3.5 (Unity 5.6), with the .NET SDK:
 
 ```
-mcs -target:library -nostdlib -optimize+ -langversion:7
-    -r:mscorlib.dll -r:System.dll -r:System.Core.dll -r:UnityEngine.dll -r:Assembly-CSharp.dll
-    -r:BepInEx.dll -r:0Harmony.dll -r:Sodalite.dll
-    -out:StashBoard.dll src/*.cs
+dotnet build -c Release -p:H3VRManaged=<folder> -p:GaleProfile=<folder>
 ```
+
+`H3VRManaged` is the game's `Managed` folder; `GaleProfile` is the mod profile that has BepInEx and Sodalite (see `StashBoard.csproj`). The result is `bin/StashBoard.dll`. It is built against these assemblies:
 
 - `mscorlib.dll`, `System*.dll`, `UnityEngine.dll`, `Assembly-CSharp.dll`: from `H3VR/h3vr_Data/Managed`
 - `BepInEx.dll`, `0Harmony.dll`: from your BepInEx install (`BepInEx/core`)

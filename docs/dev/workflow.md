@@ -46,7 +46,7 @@
 4. `dotnet run --project tools/Pack -- 1.3.0` を実行します。
    - `1.3.0_work\1.3.0\StashBoard-1.3.0.zip` ができます。これを本人が Thunderstore に上げます。
 5. GitHub のリリースノートを用意します。
-   - 英語は `1.3.0_work\1.3.0\RELEASE_NOTES.md`、日本語は `RELEASE_NOTES_ja.md` です。
+   - 英語は `1.3.0_work\1.3.0\RELEASE_NOTES.md`、日本語は `RELEASE_NOTES_ja.md` です。`1.3.0` のフォルダは `Pack` が作るので、先に書いた下書きは `1.3.0_work\release_draft\` に置き、`Pack` のあとに移します。
    - 中身は CHANGELOG の節と同じで、最後に「Install」の節を付けます。
      - mod マネージャーで入れる方法
      - 手動で `BepInEx/plugins/StashBoard/` に展開する方法

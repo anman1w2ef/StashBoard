@@ -5,10 +5,11 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// The side panel's small page view (MINI PAGE / OFF at the panel's top). Top to bottom: the set (a drop-down list like
-	/// the board's), the page (&lt; &gt;), and the page itself: a board of its own (a child of this one, without panel, page bar,
-	/// handles, table or vise), shown small. Its items are the real items, made smaller; they are stored, taken and placed as
-	/// on any board, and a page that is open on another board shows as icons there (as with two boards).
+	/// The side panel's tabs (SIDE / AMMO / DELETED / OFF at its top; AMMO is in AmmoPanel.cs, DELETED in DeletedPanel.cs) and its
+	/// small page view, SIDE PAGE. Top to bottom: the set (a drop-down list like the board's), the page (&lt; &gt;), and the page
+	/// itself: a board of its own (a child of this one, without panel, page bar, handles, table or vise), shown small. Its items are
+	/// the real items, made smaller; they are stored, taken and placed as on any board; with a page that is open on another board
+	/// too, see Shared.cs. The AMMO tab's slot is a small board too (_ammoSlot).
 	/// </summary>
 	public partial class Board
 	{
@@ -17,7 +18,9 @@ namespace StashBoard
 		// ---- on the board: the controls, and which set / page the small view shows
 		private float _miniX0, _miniX1, _miniTop, _miniBot; // its area on the panel, above TRASH MODE (board local)
 		private float _miniGridTop;                         // the page: from here down to _miniBot
-		private int _miniView;                              // 1 = MINI PAGE, 0 = OFF
+		private float _panelBot;                            // the panel's bottom edge
+		private int _miniView;                              // the tab: ViewOff (a board just opened), ViewSide, ViewAmmo, ViewDeleted
+		private const int ViewOff = 0, ViewSide = 1, ViewDeleted = 2, ViewAmmo = 3; // written to Data.MiniView for versions before 1.3.0 (they open with it: any but 0 is SIDE)
 		private GameObject _miniRoot;                       // the set / page controls (hidden with OFF)
 		private BoardButton _miniTabOn, _miniTabOff, _miniSetButton;
 		private TextMesh _miniPageText;
@@ -39,8 +42,10 @@ namespace StashBoard
 			float u = _ui;
 			float th = MiniRowH * u;
 			float yTab = _miniTop - th / 2f;
-			_miniTabOn = AddButton("MINI PAGE", new Vector3(_miniX0 + 0.09f * u, yTab, -0.002f), new Vector2(0.18f * u, th), () => SetMiniView(1), 0, pr);
-			_miniTabOff = AddButton("OFF", new Vector3(_miniX1 - 0.06f * u, yTab, -0.002f), new Vector2(0.12f * u, th), () => SetMiniView(0), 0, pr);
+			_miniTabOn = AddTab("SIDE", 0, yTab, ViewSide, pr);
+			_miniTabAmmo = AddTab("AMMO", 1, yTab, ViewAmmo, pr);
+			_miniTabDel = AddTab("DELETED", 2, yTab, ViewDeleted, pr);
+			_miniTabOff = AddTab("OFF", TabPlaces - 1, yTab, ViewOff, pr);
 
 			_miniRoot = new GameObject("MiniPage");
 			_miniRoot.transform.SetParent(pr, false);
@@ -48,12 +53,7 @@ namespace StashBoard
 			float ySet = yTab - th - 0.010f * u;
 			float yPage = ySet - th - 0.006f * u;
 			// set: [ V | Set2 ] opens the list of sets, as on the board
-			float sw = _miniX1 - _miniX0;
-			_miniSetButton = AddButton("", new Vector3(_miniX0 + sw / 2f, ySet, -0.002f), new Vector2(sw, th), ToggleMiniDropdown, 0, mr);
-			_miniSetButton.Label.anchor = TextAnchor.MiddleLeft;
-			_miniSetButton.Label.transform.localPosition = new Vector3(_miniX0 + 0.062f * u, ySet, -0.004f);
-			MakeMeshObject("MiniSetV", mr, new Vector3(_miniX0 + 0.026f * u, ySet, -0.004f), ArrowMesh(0.020f * u, 0.013f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f)), _matIcon);
-			ToParent(MakeQuad("MiniSetSeparator", new Vector3(_miniX0 + 0.048f * u, ySet, -0.0035f), new Vector2(0.003f * u, th * 0.62f), _matIcon), mr);
+			_miniSetButton = AddSelector("MiniSet", _miniX0, _miniX1, ySet, ToggleMiniDropdown, mr);
 			// page: [<] PAGE 2 / 5 [>]
 			Vector2 ab = new Vector2(0.065f * u, th);
 			AttachIcon(AddButton("", new Vector3(_miniX0 + ab.x / 2f, yPage, -0.002f), ab, () => StepMiniPage(-1), 0, mr), _arrowLeft);
@@ -64,15 +64,26 @@ namespace StashBoard
 			ToParent(_miniPageText.gameObject, mr);
 			_miniGridTop = yPage - th / 2f - 0.010f * u;
 
-			// what it showed last time
+			// the set and page it showed last time
 			StashData d = Data;
-			_miniView = d.MiniView > 0 ? 1 : 0;
+			BuildDeletedPanel(pr, yTab);
+			BuildAmmoPanel(pr, yTab);
 			bool chosen = d.MiniSet >= 0 && d.MiniSet < d.Groups.Count;
 			_miniGroup = chosen ? d.Groups[d.MiniSet] : Group;
 			int pi = chosen ? d.MiniPage : Group.LastPage + 1; // first time: the page after the one the board opens on
 			if (pi < 0 || pi >= _miniGroup.Pages.Count) pi = 0;
 			_miniPage = _miniGroup.Pages[pi];
 			ApplyMiniView();
+		}
+
+		private const int TabPlaces = 4; // all tabs are as wide, OFF is the last place
+
+		private BoardButton AddTab(string label, int place, float y, int view, Transform pr)
+		{
+			float gap = 0.008f * _ui, w = (_miniX1 - _miniX0 - gap * (TabPlaces - 1)) / TabPlaces;
+			BoardButton b = AddButton(label, new Vector3(_miniX0 + w / 2f + place * (w + gap), y, -0.002f), new Vector2(w, MiniRowH * _ui), () => SetMiniView(view), 0, pr);
+			b.Label.characterSize = 0.0025f * _ui; // the longest name fits
+			return b;
 		}
 
 		private void SetMiniView(int v)
@@ -85,14 +96,18 @@ namespace StashBoard
 
 		private void ApplyMiniView()
 		{
-			if (_miniRoot != null) _miniRoot.SetActive(_miniView == 1);
-			if (_miniTabOn != null) _miniTabOn.Lit = _miniView == 1;
-			if (_miniTabOff != null) _miniTabOff.Lit = _miniView != 1;
-			if (_miniView != 1)
-			{
-				if (_dropdownOpen && _ddAnchor == _miniSetButton) CloseDropdown();
-				CloseMini();
-			}
+			if (_miniRoot != null) _miniRoot.SetActive(_miniView == ViewSide);
+			if (_delRoot != null) _delRoot.SetActive(_miniView == ViewDeleted);
+			if (_ammoRoot != null) _ammoRoot.SetActive(_miniView == ViewAmmo);
+			_ammoNext = 0f;
+			if (_miniTabOn != null) _miniTabOn.Lit = _miniView == ViewSide;
+			if (_miniTabAmmo != null) _miniTabAmmo.Lit = _miniView == ViewAmmo;
+			if (_miniTabDel != null) _miniTabDel.Lit = _miniView == ViewDeleted;
+			if (_miniTabOff != null) _miniTabOff.Lit = _miniView == ViewOff;
+			SetDeleteAllAsk(false);
+			// a list opened from another tab goes; the small board too (UpdateMini makes the one this tab shows)
+			if (_dropdownOpen && _ddAnchor != null && _ddAnchor != _groupButton && !_ddAnchor.Renderer.gameObject.activeInHierarchy) CloseDropdown();
+			if (_miniBoard != null && _miniView != (_miniBoard._ammoSlot ? ViewAmmo : ViewSide)) CloseMini();
 		}
 
 		private void ToggleMiniDropdown()
@@ -152,7 +167,7 @@ namespace StashBoard
 				_miniPage = _miniGroup.Pages[Mathf.Clamp(Data.MiniPage, 0, _miniGroup.Pages.Count - 1)];
 		}
 
-		/// <summary>Every frame (the board): the small board is there while MINI PAGE is chosen and the panel is open.</summary>
+		/// <summary>Every frame (the board): the small board is there while SIDE (its page) or AMMO (its slot) is chosen and the panel is open.</summary>
 		private int _miniPageKey = -1;
 		private Palette _miniPageColor;
 
@@ -160,12 +175,11 @@ namespace StashBoard
 		{
 			if (IsMini || _miniRoot == null) return;
 			CheckMiniChoice();
-			bool want = _miniView == 1 && _panelOpen && !_closing && _miniRoot.activeInHierarchy;
-			if (!want)
-			{
-				CloseMini();
-				return;
-			}
+			bool side = _miniView == ViewSide && _panelOpen && !_closing && _miniRoot.activeInHierarchy;
+			bool ammo = _miniView == ViewAmmo && _panelOpen && !_closing && _ammoRoot.activeInHierarchy;
+			if (_miniBoard != null && (_miniBoard._ammoSlot ? !ammo : !side)) CloseMini();
+			if (ammo && _miniBoard == null) CreateSlot();
+			if (!side) return;
 			if (_miniBoard == null) CreateMini();
 			Board b = _miniBoard;
 			if (b != null && !b._closing && b._groupRef != null && b._pageRef != null && b._pageRef != _miniPage && b._groupRef.Pages.Contains(b._pageRef))
@@ -214,7 +228,7 @@ namespace StashBoard
 			{
 				StashBoardPlugin.Log.LogError("Side panel page: could not be shown: " + ex);
 				_miniBoard = null;
-				_miniView = 0;
+				_miniView = ViewOff;
 				ApplyMiniView();
 				if (b != null) b.CloseBoard();
 			}
@@ -235,13 +249,14 @@ namespace StashBoard
 
 		// ---------- the small board itself ----------
 
-		/// <summary>Like Setup, for the small board on parent's side panel: only its cells and items.</summary>
-		private void SetupMini(Board parent, int group, int page, float worldScale)
+		/// <summary>Like Setup, for the small board on parent's side panel: only its cells and items. slot: the AMMO tab's slot (AmmoPanel.cs).</summary>
+		private void SetupMini(Board parent, int group, int page, float worldScale, bool slot = false)
 		{
 			_miniParent = parent;
+			_ammoSlot = slot;
 			_groupIndex = Mathf.Clamp(group, 0, Data.Groups.Count - 1);
-			_cols = SetCols(Group);
-			_rows = SetRows(Group);
+			_cols = slot ? 1 : SetCols(Group);
+			_rows = slot ? 1 : SetRows(Group);
 			_cs = SetDefaults.CellMeters;
 			_fit = SetDefaults.FitMargin;
 			_edge = _cs * (1f - _fit);
@@ -250,6 +265,13 @@ namespace StashBoard
 			_scale = worldScale; // board units -> meters (its transform is scaled inside the board's)
 			_gu = Mathf.Min(_cs, 0.14f) / 0.06f;
 			_ui = _gu * Mathf.Min(1f, Mathf.Min(_cols / 12f, _rows / 8f));
+			if (slot)
+			{
+				// texts as big as on the board's grid (smaller in a small slot), a thin frame
+				float k = worldScale / Mathf.Max(0.001f, parent._scale);
+				_gu *= Mathf.Min(1f, parent._slotSize / 0.25f) / Mathf.Max(0.001f, k);
+				_ui = SlotEdge / 0.018f * parent._ui / Mathf.Max(0.001f, k);
+			}
 			_pal = parent._pal;
 			_panelOpen = false;
 			ChoosePointLayer();

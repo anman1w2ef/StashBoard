@@ -4,7 +4,7 @@ KNOWN = set("Rebuild AddPointable TableEnabledSetting TableLengthSetting TableDe
 decl = re.compile(r'(?:private|public|internal|protected)(?:\s+(?:static|override|virtual|new|readonly))*\s+[\w<>\[\],\. ]+?\s+(\w+)\s*\([^;{}]*\)\s*\{')
 bad = 0
 for f in sorted(glob.glob(sys.argv[1] + '/*.cs')):
-    s = open(f).read()
+    s = open(f, encoding='utf-8').read()
     for m in decl.finditer(s):
         name = m.group(1)
         i = m.end(); depth = 1

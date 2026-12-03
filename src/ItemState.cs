@@ -253,6 +253,37 @@ namespace StashBoard
 			return null;
 		}
 
+		/// <summary>Fired rounds among those the Vault data of an item lists as loaded (its chambers, or a speedloader's).</summary>
+		public static int StoredSpent(List<PartState> parts)
+		{
+			int n = 0;
+			if (parts != null)
+				foreach (PartState ps in parts)
+				{
+					if (ps == null || (ps.Type != ChambersType && ps.Type != "Speedloader")) continue;
+					string[] marks = ChamberMarks(ps.Values);
+					if (marks != null) foreach (string m in marks) if (m.Length > 1 && m[0] == 'S') n++;
+				}
+			return n;
+		}
+
+		/// <summary>Rounds in a stored M134 box (or in the one of a stored M134); -1: there is none.</summary>
+		public static int StoredBoxRounds(List<PartState> parts)
+		{
+			const string key = "i:NumBulletsLeft=";
+			if (parts != null)
+				foreach (PartState ps in parts)
+				{
+					if (ps == null || ps.Type != "MinigunBox" || ps.Values == null) continue;
+					foreach (string v in ps.Values)
+					{
+						int n;
+						if (v != null && v.StartsWith(key, StringComparison.Ordinal) && int.TryParse(v.Substring(key.Length), NumberStyles.Integer, Inv, out n)) return Mathf.Max(0, n);
+					}
+				}
+			return -1;
+		}
+
 		/// <summary>
 		/// The guns whose GetChamberRoundList lists fired rounds too, so the game stores them like live ones. Other guns leave
 		/// them out: there a casing is gone when the gun comes back.
@@ -521,6 +552,15 @@ namespace StashBoard
 			{
 				// diagnostics only
 			}
+		}
+
+		/// <summary>A stored fired round (a casing).</summary>
+		public static bool IsSpentRound(StashEntry e)
+		{
+			if (e == null || e.Parts == null) return false;
+			foreach (PartState p in e.Parts)
+				if (p != null && string.IsNullOrEmpty(p.Path) && p.Type == "FVRFireArmRound" && p.Values != null && p.Values.Contains("b:Spent=1")) return true;
+			return false;
 		}
 
 		// ---------- round stacks ----------

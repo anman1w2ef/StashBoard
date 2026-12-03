@@ -9,7 +9,7 @@ A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns,
 > **Requires** [Sodalite](https://thunderstore.io/c/h3vr/p/nrgill28/Sodalite/) 1.5.2 or later.
 > **All your mod profiles share one stash:** use the same StashBoard version in every profile (see [Your data](#your-data)).
 
-**New in 1.2:** a vise for Modular Workshop guns, MINI PAGE, CLEAR TABLE, pointing with B / Y. See the Changelog tab.
+**New in 1.3:** **AMMO** finds your loose rounds and fills magazines with them. **DELETED** keeps the items you deleted, so you can take them back. MINI PAGE is now called SIDE PAGE. See the Changelog tab.
 
 ## Quick start
 
@@ -28,13 +28,13 @@ A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns,
 - **Your own layout:** columns, rows and the size of the whole board, from a wall of guns to a small box.
 - **Table** under the board for items you are working on; they move with it.
 - **Vise** at the table's edge that holds a Modular Workshop platform, so you can build a gun next to your stash.
-- **MINI PAGE:** another page, small, on the side panel, to move items between pages and sets.
+- **Side panel:** another page at hand (SIDE PAGE), your loose rounds (AMMO) and the items you deleted (DELETED). See [Side panel](#side-panel).
 - **Ammo stacks:** choose how many rounds one cell holds.
 - **More than one board** at a time.
 - **Fast pages:** preloading, pages kept ready and icons for heavy items, adjustable to your PC.
 - **Comes back with your scene save**, and the board's help texts can be shown in English or Japanese.
 
-Each card shows the item's name (top right), caliber (bottom left) and rounds (bottom right): the rounds in a stack or magazine, or for a gun chambered + magazine, like `1+17`.
+Each card shows the item's name (top right), caliber (bottom left) and rounds (bottom right): how many are in a stack, or how full a magazine or gun is, like `17/30` (`1+17/30`: one more in the chamber).
 
 ## Controls
 
@@ -44,17 +44,52 @@ Each card shows the item's name (top right), caliber (bottom left) and rounds (b
 | Take an item | Grab it, or reach within 10 cm and grip. From far away: hold **B / Y** (touchpad press with classic controls), point, grip. |
 | Delete an item | Let go of it over the trash bin (bottom right), or turn on **TRASH MODE** and pull the trigger on it. |
 | Clear the table | **CLEAR TABLE**, twice. What is on the vise stays. |
+| Store the rounds on the table | **UNLOAD TABLE**. Loose rounds, and those in magazines, clips, speedloaders and ammo boxes, go into the open set (with the AMMO tab open: the set chosen there). |
 | Move the board | Grab a bar: side bars move it up / down, the bottom bar left / right, the bar at the table's left end toward / away from you. |
 | Turn the board | Grab the knob in the middle of a bar: side knobs tilt it, the bottom knob turns it left / right. |
 | Table height | Drag the clear boxes under the table's front corners. |
-| Use the vise | Let a platform go on its ring to set it in; grab the platform to take it out. Short bar in front: turn. Clear cylinder under it: left / right. Small blocks at its sides: toward / away from you. |
+| Use the vise | Let a platform go on its ring to set it in; grab the platform to take it out. Short bar in front: turn. Clear cylinder under it: left / right. Small blocks at its sides: toward / away from you. What cannot be loaded there (such as a gun whose mod is missing) goes to **DELETED**. |
 | Pages | Top bar: change pages, **+PAGE**, **-PAGE**, **CLOSE** (closes this board). |
 | Top right | Fold the side panel, reset the tilt, lock moving and turning (board, table and vise), and the gear button (**OPTIONS**). |
-| Another page at hand | Side panel: **MINI PAGE**, then choose its set and page. **OFF** hides it. |
+| Take one round out of a magazine | Hold a magazine, clip or speedloader over the grid and press **B / Y** (touchpad up with classic controls): one round goes into the cell under your hand. |
 
 - The wide panel on top shows the name of what you point at or hold, why an item does not fit, loading progress and more.
 - Buttons and handles work with the normal pointer or your hand. Handles are grabbed only when your hand is right at them.
-- When the same page is open on two boards, the other board shows its items as icons; trigger or grip one to use the page there.
+- When the same page is open on two boards (or on a board and SIDE PAGE), each item is on one of them and the other shows its icon. Trigger on an icon brings that item over, grip takes it into your hand.
+
+## Side panel
+
+Four tabs on the panel right of the grid. It starts with **OFF** each time you open a board.
+
+| Tab | What it shows |
+|---|---|
+| **SIDE** | SIDE PAGE: another page of any set, small. Use it like the board, for example to move items between pages and sets. |
+| **AMMO** | The loose rounds of a set, by caliber and kind. |
+| **DELETED** | The last 300 items you deleted. |
+| **OFF** | Nothing. |
+
+### AMMO
+
+| To | Do this |
+|---|---|
+| Find rounds | Choose the set and the caliber at the top. |
+| Take a handful | Hold **B / Y**, point at a kind and grip. Or put your hand at its name and grip. |
+| Take one round | Put your hand at its name and press **B / Y** (touchpad up with classic controls). |
+| Put rounds back | Let go of them in front of the tab. Or press **B / Y** there while you hold rounds, a magazine, a clip or a speedloader. They go into the set chosen at the top. |
+| Fill a magazine | Put it into the slot, choose a kind with the trigger, then press **FULL**, **+1** or **+5**. Clips, speedloaders, belt boxes and M134 ammo boxes work too. |
+| Fill it with several kinds | Turn on **USE CYCLE** and choose a kind for each row. Rows are loaded from the bottom up, again and again, so the top row is fired first. The buttons become **+1 CYCLE** and **+3 CYCLE**. |
+
+Rounds put back go onto stacks of the same kind first, then into the first free cells. Rounds that do not fit stay where they are; only the ones you let go of fall.
+
+### DELETED
+
+| To | Do this |
+|---|---|
+| Take an item back | As from the grid: reach it and grip, or hold **B / Y**, point and grip. |
+| Delete one for good | Turn on **TRASH MODE** and pull the trigger on it. |
+| Delete all for good | **DELETE ALL**, twice. |
+
+Fired casings, and items deleted with a whole set, are not kept.
 
 ## OPTIONS
 
@@ -104,7 +139,7 @@ The first time you open a page after starting the game, it takes a while; a page
 | **MEMORY** | Keep pages | ON | Pages you leave stay ready, so going back is instant. |
 | | How many | 3 | Pages kept ready (1 - 20); the oldest goes first. |
 | | Last page of each set | ON | The page you leave when switching sets stays ready too. |
-| **ICONS** | Use icons | ON | Heavy items not loaded yet show as their item spawner picture. Trigger loads one, grip loads it into your hand. |
+| **ICONS** | Use icons | ON | Heavy items show as their item spawner picture until you press them. Trigger loads one, grip loads it into your hand. It then stays loaded until you close the game. |
 | | Icons from | 150 MB | How heavy an item must be to show as an icon (0 = all). The whole item counts, attachments included. |
 | | Modular as icons | OFF | Every Modular Workshop gun shows as an icon until you use it. |
 | **DEBUG** | Stats panel | OFF | Memory and loading figures next to the board. |
@@ -123,6 +158,8 @@ The first time you open a page after starting the game, it takes a while; a page
 ## Your data
 
 - **Stash** (items, pages, sets and their settings): `C:\Users\<you>\AppData\LocalLow\RUST LTD\Hot Dogs Horseshoes and Hand Grenades\StashBoard\stash.json`. The save before the last one is `stash.json.bak` in the same folder.
+- **Deleted items** (the DELETED list): `deleted.json` in the same folder.
+- **The AMMO tab** (what is in its slot, and the cycles): `ammo.json` in the same folder.
 - **All mod profiles share this stash.** Use the same StashBoard version in all of them: an older version leaves out what it does not know (such as the vise and what is on it) when it saves.
 - **Settings file:** `BepInEx/config/anman.StashBoard.cfg` in each profile. It has the PERFORMANCE settings, where the board opens (`[Spawn]`: by default 1.25 m in front of your head and 0.125 m above it), its colors (`[Color]`) and vibration (`[Haptics]`).
 

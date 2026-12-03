@@ -155,14 +155,18 @@ namespace StashBoard
 		public static int SaveCount;
 		public static float SaveMsTotal, SaveMsMax;
 		public static long SaveBytes;
+		public static int SavePagesMade, SavePagesAll; // pages made into text again / pages, added up over the saves
 
-		public static void Saved(float ms, long bytes)
+		/// <summary>made: pages made into text again, of all; -1: the whole stash was.</summary>
+		public static void Saved(float ms, long bytes, int made, int all)
 		{
 			SaveCount++;
+			SavePagesMade += made < 0 ? all : made;
+			SavePagesAll += all;
 			SaveMsTotal += ms;
 			if (ms > SaveMsMax) SaveMsMax = ms;
 			SaveBytes = bytes;
-			Note("saved the stash (text made in " + ms.ToString("0", CultureInfo.InvariantCulture) + " ms, " + (bytes / 1024) + " KB)");
+			Note("saved the stash (text made in " + ms.ToString("0.0", CultureInfo.InvariantCulture) + " ms, " + (made < 0 ? "every page" : made + " of " + all + " pages") + ", " + (bytes / 1024) + " KB)");
 		}
 
 		public static string SaveText()
@@ -170,7 +174,7 @@ namespace StashBoard
 			if (SaveCount == 0) return "no saves";
 			string why = SaveWhyText();
 			return SaveCount + " save(s) avg " + (SaveMsTotal / SaveCount).ToString("0.0", CultureInfo.InvariantCulture) + " ms max "
-				+ SaveMsMax.ToString("0.0", CultureInfo.InvariantCulture) + " ms, " + (SaveBytes / 1024) + " KB" + (why.Length > 0 ? " (by " + why + ")" : "");
+				+ SaveMsMax.ToString("0.0", CultureInfo.InvariantCulture) + " ms, " + (SaveBytes / 1024) + " KB, " + SavePagesMade + " of " + SavePagesAll + " pages made again" + (why.Length > 0 ? " (by " + why + ")" : "");
 		}
 
 		private static readonly Dictionary<string, int> _saveWhy = new Dictionary<string, int>();
@@ -194,7 +198,7 @@ namespace StashBoard
 			return string.Join(", ", parts.ToArray());
 		}
 
-		public static void ResetSaves() { SaveCount = 0; SaveMsTotal = 0f; SaveMsMax = 0f; _saveWhy.Clear(); }
+		public static void ResetSaves() { SaveCount = 0; SaveMsTotal = 0f; SaveMsMax = 0f; SavePagesMade = 0; SavePagesAll = 0; _saveWhy.Clear(); }
 
 		public static int GcCount()
 		{

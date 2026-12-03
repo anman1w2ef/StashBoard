@@ -19,9 +19,10 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.2.2";
+		public const string Version = "1.3.0";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.2.2";
+		public const string VersionLabel = "1.3.0";
+		public static readonly bool IsTest = VersionLabel != Version;
 
 		internal static ManualLogSource Log;
 		internal static StashStore Store;
@@ -66,7 +67,9 @@ namespace StashBoard
 		// Saves are written by a background thread: let the last one finish before the game closes
 		private void OnApplicationQuit()
 		{
-			if (Store != null) Store.WaitForWrites(5000);
+			if (Store != null) Store.Quit(5000);
+			Deleted.WaitForWrites(3000);
+			Ammo.WaitForWrites(3000);
 		}
 
 		private void Awake()
@@ -83,7 +86,7 @@ namespace StashBoard
 			KeepPages = Config.Bind("Memory", "KeepPages", true, "Keep pages: pages you leave stay ready (hidden), so going back shows them at once.");
 			PagesKept = Config.Bind("Memory", "HowMany", 3, "How many: how many left pages stay ready (1 - 20); the one left longest ago goes first.");
 			OnePerSet = Config.Bind("Memory", "LastPageOfEachSet", true, "Last page of each set: with Keep pages, the page you leave when you switch sets (where that set opens next time) also stays ready, not counted in How many.");
-			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icons from up that are not in memory yet are shown as their item spawner picture. Point at one: trigger loads it, grip loads it into your hand.");
+			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icons from up are shown as their item spawner picture until you press one: trigger loads it, grip loads it into your hand. Once loaded, it stays real until the game is closed.");
 			IconFromMB = Config.Bind("Icons", "IconsFromMB", 150, "Icons from: from how many MB an item is shown as an icon (0 - 5000, steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown.");
 			ModularIcons = Config.Bind("Icons", "ModularAsIcons", false, "Modular as icons: Modular Workshop guns are shown as their item spawner picture until you trigger or grip them, whatever their size. With ModulWorkshop Optimizer their parts load when one appears, which can stop the game for seconds.");
 			StatsPanel = Config.Bind("Debug", "StatsPanel", false, "Stats panel: memory, loading and preload figures in a panel left of the board.");
@@ -118,6 +121,8 @@ namespace StashBoard
 			Log.LogInfo("Stash file: " + stashPath);
 			if (old.ApplyTo(Store.Data)) Store.Save();
 			old.Finish(Config);
+			Deleted.Load(Path.Combine(dir, "deleted.json"));
+			Ammo.Load(Path.Combine(dir, "ammo.json"));
 			_sizesPath = Path.Combine(dir, "sizes.json");
 			Sizes = SizeRules.LoadOrCreate(_sizesPath);
 			ModNames.Load(Path.Combine(dir, "modnames.json"));
@@ -126,6 +131,8 @@ namespace StashBoard
 			TryPatch(h, typeof(VaultScanPatches), "Items on an open board may be saved twice by scene saves");
 			TryPatch(h, typeof(RoundPatches), "Stacks of rounds are split when let go over the board");
 			TryPatch(h, typeof(MagazinePatches), "B / Y on a magazine over the board ejects rounds as usual");
+			TryPatch(h, typeof(ClipPatches), "B / Y on a clip over the board ejects rounds as usual");
+			TryPatch(h, typeof(SpeedloaderPatches), "B / Y on a speedloader over the board ejects rounds as usual");
 			TryPatch(h, typeof(GrabLaserPatches), "The grab laser (B / Y) reaches the board's items only up to 3 m");
 			TryPatch(h, typeof(PointerPatches), "The board's pointer always shows; B / Y shows no item names");
 			TryPatch(h, typeof(WholeItemPatches), "Parts of items on the board (stocks, bolts, attachments) can be moved while stored");

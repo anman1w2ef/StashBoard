@@ -24,6 +24,23 @@
   - トマホークで雷管を叩くと、ボードの弾が消えていたのはこれが原因です。
   - `DamagePatches` で、ボード上のアイテムの `Damage` を止め、`isCookingOff` も戻しています。
 
+## 弾を込める（マガジン、クリップ、スピードローダー）
+
+コードで確認しました（ゲーム内では未確認）。
+
+- `FVRFireArmMagazine.AddRound(弾種, 音, 表示)` は、満タンなら何もしません。口径は見ずに、マガジンの口径の弾として入れます。音は足した後に鳴らすので、音の設定がないマガジンでは、足した後で例外になることがあります。
+- マガジンとクリップは、末尾に足し、末尾から取ります。最後に込めた弾から撃ちます。
+- `SpeedloaderChamber.Load` は、空きを見ません。空の穴をこちらで探します。
+- `AM.GetRoundSelfPrefab(口径, 弾種)` は、その口径に登録のない弾種だと例外になります。
+- `CartridgeBox`（弾箱）、`MinigunBox`、`sblpCell` は `FVRFireArmMagazine` から派生しています。AMMO のスロットは、`CartridgeBox` だけ受け付けません。
+- `MinigunBox`（M134 の弾箱）は、弾の数を `NumBulletsLeft` で持ち、種類は `RoundClass` の 1 つだけです。込めるときは `NumBulletsLeft` を足します。マガジンとしての弾（`m_numRounds`）は、見た目の数発だけです。
+- `RemoveRound`（マガジン、クリップ、`MinigunBox`）は、弾が無限の設定では何もしません。くり返しの条件に使うと終わらなくなります。決まった数を抜くときは、`LoadedRounds` と `m_numRounds` を直してから `UpdateBulletDisplay` を呼びます（AmmoStore.cs の `TakeOut`）。
+- 持った M134 の弾箱で B / Y を押すと、ゲーム自身の処理が例外になることがあります（1.3.0-a9 のログ。`FVRFireArmMagazine.UpdateInteraction` の中）。そのため、グリッドと AMMO タブの前では、押しても何も起きないようにしています（1 発ずつ抜く機能は a11 でなくしました）。
+- バラの弾が何百発も散らばると、ゲームがとても重くなります（本人が確認）。
+- `Speedloader.ForceEmpty` は、撃ち終わった薬莢も消します。薬莢を残すときは、`SpeedloaderChamber.Unload` を 1 つずつ呼びます。
+- クリップとスピードローダーも、B / Y（またはタッチパッドの上）で 1 発出ます（`CanManuallyEjectRounds` のとき）。スピードローダーは、最初の入っている穴から出ます。
+- マガジン・クリップ・スピードローダーの弾は、Vault 形式で保存されます。
+
 ## Vault 形式（アイテムの保存・読み込み）
 
 - 倉庫の各アイテムは、ゲームの Vault 形式の文字列（`StashEntry.VaultJson`）です。倉庫の約 8 割はこのデータで、1 個あたり約 1.8 KB あります。
@@ -63,8 +80,13 @@
   - Vault のシーン保存（SafehouseProgression、SceneSaveEverywhere も使う）は、シーンを走査して保存します。
   - ボードに出ているアイテムは倉庫側にあるので、走査中は隠します（`VaultScanPatches`）。
 
+- **バイスの保存**（1.3.0-a3 で修正。1.2.0 から 1.2.2 までは保存できていませんでした）：
+  - `ScanObjectToVaultFile` は、何かの子になっているアイテムを読みません。プラットフォームは台の子なので、読む間だけ親を外します。
+  - ゲームの終了時は、壊れる順番が決まっていません。銃が先に消えた状態で読み直すと、銃を失います。そのため、閉じる前に読み、壊れるときには読みません（`SnapshotViseForQuit` / `DropVise`）。
+
 ## 手・ポインター
 
+- **手に渡す**（`FVRViveHand.RetrieveObject`）：グリップを離したあとに渡しても、落ちません。手を離す判定は、ボタンを押した・離した瞬間（`TriggerUp`、`GripDown` など）で決まるためです（コードで確認、ゲームでは未確認）。
 - ゲーム純正のポインター（アイテムスポナーやベンダーと同じもの）は、`FVRPointable` を継承したコンポーネントに当たると、毎フレーム `OnPoint` を呼びます。ボードは `BoardPointable` で、これに乗っています。
 - グラブレーザー（B / Y）の当たり位置は、`FVRViveHand` の private な RaycastHit のフィールドに入っています。通常は 3 m まで届きます。
   - `GrabLaserPatches` が、DynamicMethod を使って直接読み書きします（毎フレームの boxing を避けるため）。作れないときはリフレクションで代わりにします。

@@ -331,6 +331,8 @@ namespace StashBoard
 			public VaultFile File;          // the file given to the game's loader (MountFix finds the request by it)
 			public List<string> MountFixes; // attachments MountFix put on another mount than the stored number
 			public bool Vise;               // the vise's platform (or what sits on it), not an item of the page
+			public DeletedItem Taking;      // taken back from the DELETED list, into Hand
+			public FVRViveHand Hand;
 			// Where the game's loader puts the item. Not part of the board, so it survives closing the board
 			// or turning the page while the item is still loading (the loader would fail on a destroyed one).
 			public GameObject Anchor;
@@ -363,7 +365,7 @@ namespace StashBoard
 			public int HoverFrame = -10;
 			public StashEntry SlotEntry;    // item the cursor is on (null: none / empty cell)
 			public int SlotFrame = -10;
-			public int PlaceKind = -1;      // where the held item would go: -1 none, 0 cells, 1 bin, 2 a stack
+			public int PlaceKind = -1;      // where the held item would go: -1 none, 0 cells, 1 bin, 2 a stack, 3 the AMMO tab's set
 			public int PlaceX, PlaceY, PlaceW, PlaceH;
 			public StashEntry PlaceStack;
 			// ghost
@@ -384,6 +386,7 @@ namespace StashBoard
 			public float LongCm, ShortCm, DepthM;
 			public string HeadTitle, HeadSub; // shown in the top display while placing
 			public bool OverBin;              // held over the trash bin: released = deleted
+			public bool OverAmmo;             // rounds held in front of the AMMO tab: released = into its set (AmmoStore.cs)
 			public StashEntry MergeTarget;    // a round held over a stack of the same caliber: released = added to it
 			public bool Visible;
 			public bool Valid;
@@ -401,6 +404,8 @@ namespace StashBoard
 			public Vector2 Size;
 			public MeshRenderer Renderer;
 			public Action OnPress;
+			public Action<FVRViveHand> OnGrip; // a button that stands for an item (DELETED): grip takes it into that hand
+			public Action<FVRViveHand, bool> OnTake; // a kind of round (AMMO): grip takes a handful into that hand (pointing: TakePointed), B / Y (true) one round
 			public bool IsHandle;
 			public Transform Root;   // handles: the part with its decorations (moved as one)
 			public string Hint;      // shown in the top display while pointed at / touched (icon buttons)
@@ -456,6 +461,9 @@ namespace StashBoard
 			public float TextZ = -0.0025f; // depth of its texts (in front of the item)
 			public GameObject Icon;   // a large item not loaded (Use icons): the item spawner's picture
 			public Mesh IconMesh;
+			public int X, Y, CellsW, CellsH, Rounds, Capacity; // what it was made for (SlotMatches)
+			public string Caliber;
+			public string Vault;      // the item's data then (an icon's number of rounds is read from it)
 		}
 
 		// Render order of the see-through parts (fixed, so nothing flickers when you move around).
@@ -702,7 +710,7 @@ namespace StashBoard
 		private const float CaliberCharSize = 0.00106f; // times _ui (a little smaller than the count)
 
 		private StashData Data { get { return StashBoardPlugin.Store.Data; } }
-		private StashGroup Group { get { return Data.Groups[_groupIndex]; } }
+		private StashGroup Group { get { return _ammoSlot ? Ammo.SlotGroup : Data.Groups[_groupIndex]; } }
 		private StashPage Page { get { return Group.Pages[_pageIndex]; } }
 
 		// ---------- lifecycle ----------
@@ -808,6 +816,7 @@ namespace StashBoard
 			b._setSel = setSel;
 			b._setPage = setPage;
 			b._controlsLocked = locked;
+			b._miniView = _miniView; // the side panel's tab stays (a board just opened starts with OFF)
 			b.Setup(g, pg);
 			b.transform.position += bottomWorld - b.transform.TransformPoint(b.BottomCenterLocal());
 			b.UpdateTablePose();
@@ -832,8 +841,11 @@ namespace StashBoard
 
 		private void OnApplicationQuit()
 		{
+			SnapshotViseForQuit();
 			FlushSave();
-			StashBoardPlugin.Store.WaitForWrites(5000);
+			StashBoardPlugin.Store.Quit(5000);
+			Deleted.WaitForWrites(3000);
+			Ammo.WaitForWrites(3000);
 		}
 
 		// ---------- which mod each stored part comes from (for "Missing mod" in other profiles) ----------
@@ -854,9 +866,13 @@ namespace StashBoard
 			List<StashEntry> all = new List<StashEntry>();
 			foreach (StashGroup g in Data.Groups)
 				foreach (StashPage p in g.Pages) all.AddRange(p.Entries);
+			all.AddRange(ViseData.Items);
+			all.AddRange(Ammo.SlotPage.Entries);
+			foreach (DeletedItem it in Deleted.Items) all.Add(it.Item);
 			foreach (StashEntry e in all)
 			{
 				if (_closing || this == null) { _modScanDone = false; yield break; }
+				if (e == null) continue;
 				VaultFile vf = null;
 				try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
 				catch (Exception) { }
@@ -875,8 +891,10 @@ namespace StashBoard
 			All.Remove(this);
 			if (!AnyOpen()) RestorePointerReach(); // not while another board is open (or a new one replaced this one)
 			_loadToken++;
-			CloseVise(); // closed by a scene change: stored if it is still there
-			FlushSave();
+			if (_closing) CloseVise();
+			else DropVise(); // destroyed without being closed (the game quits, ...)
+			DropTaken();
+			FlushSave(StashBoardPlugin.IsTest);
 			Font.textureRebuilt -= OnFontTextureRebuilt;
 			// If we are destroyed by a scene change, the shown items are being destroyed too.
 			// Their data is already in the stash, so nothing is lost.
@@ -1078,6 +1096,7 @@ namespace StashBoard
 			float px0 = hx + ft + 0.03f * u;
 			_panelCx = px0 + _panelW / 2f;
 			float pBot = Mathf.Min(syBot, syTop - 0.44f * u);   // the panel is at least this tall
+			_panelBot = pBot;
 			_trayTop = headTop + ft + 0.02f * u;
 			_trayBot = Mathf.Min(syBot - ft - 0.02f * u, pBot - ft - 0.02f * u); // (the page bar is above the board now)
 			_trayL = -hx - 0.029f * u;
@@ -1199,7 +1218,11 @@ namespace StashBoard
 			_trashButton.LitMat = _matButtonDanger;
 			// Clear the table: right of TRASH / TRASH MODE, as tall as both; press twice (the first press asks)
 			float ctTop = _trashButton.LocalPos.y + bth / 2f, ctBot = _binCenter.y - binH / 2f;
-			_clearTableButton = AddButton(ClearTableLabel, new Vector3(_binCenter.x + binW + 0.012f * u, (ctTop + ctBot) / 2f, -0.002f), new Vector2(binW, ctTop - ctBot), PressClearTable, 0, pr);
+			// UNLOAD TABLE in the upper half of that place
+			float tbH = (ctTop - ctBot - 0.012f * u) / 2f, tbX = _binCenter.x + binW + 0.012f * u;
+			_unloadTableButton = AddButton("UNLOAD TABLE", new Vector3(tbX, ctTop - tbH / 2f, -0.002f), new Vector2(binW, tbH), PressUnloadTable, 0, pr);
+			_unloadTableButton.Label.characterSize = 0.0025f * u;
+			_clearTableButton = AddButton(ClearTableLabel, new Vector3(tbX, ctBot + tbH / 2f, -0.002f), new Vector2(binW, tbH), PressClearTable, 0, pr);
 			_clearTableButton.LitMat = _matButtonDanger;
 			// small page view: the panel above TRASH MODE (built once the arrow icons exist, below)
 			_miniX0 = px0 + 0.012f * u;
@@ -2777,45 +2800,39 @@ namespace StashBoard
 			get { return Mathf.Clamp(StashBoardPlugin.IconFromMB.Value, 0, 5000) * Budget.MB; } // 0: every item
 		}
 
-		/// <summary>Data the item would load: the asset files of its parts that are not in memory yet (each file once).</summary>
+		// Items that stay real until the game ends (entry ids): opened (trigger / grip on their icon) or stored by hand,
+		// and the ones shown without it under the icon settings of now (other settings judge those again).
+		private static readonly HashSet<string> _opened = new HashSet<string>();
+		private static readonly HashSet<string> _shownReal = new HashSet<string>();
+		private static int _iconRules = -1;
+
+		/// <summary>The item was real before in this game session: it does not become an icon again (but see Shared.cs).</summary>
+		private static bool StaysReal(StashEntry e)
+		{
+			int rules = (StashBoardPlugin.UseIcons.Value ? 1 : 0) + (StashBoardPlugin.ModularIcons.Value ? 2 : 0) + StashBoardPlugin.IconFromMB.Value * 4;
+			if (rules != _iconRules)
+			{
+				_iconRules = rules;
+				_shownReal.Clear();
+			}
+			return _opened.Contains(e.Id) || _shownReal.Contains(e.Id);
+		}
+
 		/// <summary>
-		/// What showing it now would bring into memory, for "Icons from": nothing when all its parts are in memory already;
-		/// else the whole item as read when it was last shown (whole), or, never read yet, its mod files not loaded yet.
+		/// ICONS: is the item shown as an icon until it is pressed? bytes = how heavy it is: the whole item as read when it was last
+		/// shown (whole), or, never read yet, all its mod files. What is in memory already makes no difference: a modular gun's
+		/// parts cannot be seen in its data, so one gun of a kind in memory would make all of them count as loaded.
 		/// </summary>
-		private static long IconCost(StashEntry e, VaultFile vf, out bool whole)
+		private static bool WaitsAsIcon(StashEntry e, VaultFile vf, out long bytes, out bool whole)
 		{
+			bytes = 0;
 			whole = e.ItemKB > 0;
-			if (AllLoaded(vf)) return 0;
-			return whole ? e.ItemKB * 1024L : HeavyBytes(vf);
-		}
-
-		private static bool AllLoaded(VaultFile vf)
-		{
-			if (vf == null || IM.OD == null) return false;
-			foreach (string id in ElementIds(vf))
-			{
-				FVRObject fo;
-				if (string.IsNullOrEmpty(id) || !IM.OD.TryGetValue(id, out fo) || fo == null) continue;
-				if (!ItemData.IsLoaded(fo)) return false;
-			}
-			return true;
-		}
-
-		private static long HeavyBytes(VaultFile vf)
-		{
-			long sum = 0;
-			if (vf == null || IM.OD == null) return 0;
-			HashSet<string> files = new HashSet<string>();
-			foreach (string id in ElementIds(vf))
-			{
-				FVRObject fo;
-				if (string.IsNullOrEmpty(id) || !IM.OD.TryGetValue(id, out fo) || fo == null || ItemData.IsLoaded(fo)) continue;
-				string b = ModNames.BundleOf(fo);
-				if (b == null || !files.Add(b)) continue;
-				long n = ItemData.FileBytes(b);
-				if (n > 0) sum += n;
-			}
-			return sum;
+			bool stays = StaysReal(e);
+			bool modular = StashBoardPlugin.ModularIcons.Value && LooksModular(e);
+			if (stays || (!modular && !StashBoardPlugin.UseIcons.Value)) return false;
+			bool game;
+			bytes = whole ? e.ItemKB * 1024L : Math.Max(0L, DataBytes(vf, out game));
+			return modular || bytes >= HeavyLimit;
 		}
 
 		/// <summary>The item is not loaded: its card shows the item spawner's picture. Trigger or grip loads it.</summary>
@@ -2827,20 +2844,8 @@ namespace StashBoard
 			Sprite sp = SpawnerSprite(e.ItemID);
 			if (sp == null || sp.texture == null) return; // no picture: the card with the name only
 			Texture2D tex = sp.texture;
-			Rect r;
-			try { r = sp.textureRect; }
-			catch (Exception) { r = new Rect(0f, 0f, tex.width, tex.height); } // packed tightly: the whole texture
-			float aspect = r.width / Mathf.Max(1f, r.height);
-			float maxW = Mathf.Max(0.01f, s.W - s.Pad * 2f), maxH = Mathf.Max(0.01f, s.H - s.Pad * 2f);
-			float h = maxH, w = h * aspect;
-			if (w > maxW) { w = maxW; h = w / Mathf.Max(0.01f, aspect); }
-			float u0 = r.xMin / tex.width, u1 = r.xMax / tex.width, v0 = r.yMin / tex.height, v1 = r.yMax / tex.height;
 			Mesh m = new Mesh();
-			m.vertices = new[] { new Vector3(-w / 2f, -h / 2f, 0f), new Vector3(-w / 2f, h / 2f, 0f), new Vector3(w / 2f, h / 2f, 0f), new Vector3(w / 2f, -h / 2f, 0f) };
-			m.uv = new[] { new Vector2(u0, v0), new Vector2(u0, v1), new Vector2(u1, v1), new Vector2(u1, v0) };
-			m.colors = new[] { Color.white, Color.white, Color.white, Color.white };
-			m.triangles = new[] { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2 };
-			m.RecalculateBounds();
+			SpriteQuad(sp, Mathf.Max(0.01f, s.W - s.Pad * 2f), Mathf.Max(0.01f, s.H - s.Pad * 2f), m);
 			if (_iconMat == null) _iconMat = MakeMat(new Color(1f, 1f, 1f, 0.9f), QCards);
 			GameObject go = new GameObject("StashIcon");
 			go.transform.SetParent(s.Fill.transform, false);
@@ -2855,6 +2860,25 @@ namespace StashBoard
 			mr.SetPropertyBlock(pb);
 			s.Icon = go;
 			s.IconMesh = m;
+		}
+
+		/// <summary>Makes m a quad showing the picture (its texture is set apart), as big as fits into maxW x maxH.</summary>
+		private static void SpriteQuad(Sprite sp, float maxW, float maxH, Mesh m)
+		{
+			Texture2D tex = sp.texture;
+			Rect r;
+			try { r = sp.textureRect; }
+			catch (Exception) { r = new Rect(0f, 0f, tex.width, tex.height); } // packed tightly: the whole texture
+			float aspect = r.width / Mathf.Max(1f, r.height);
+			float h = maxH, w = h * aspect;
+			if (w > maxW) { w = maxW; h = w / Mathf.Max(0.01f, aspect); }
+			float u0 = r.xMin / tex.width, u1 = r.xMax / tex.width, v0 = r.yMin / tex.height, v1 = r.yMax / tex.height;
+			m.Clear();
+			m.vertices = new[] { new Vector3(-w / 2f, -h / 2f, 0f), new Vector3(-w / 2f, h / 2f, 0f), new Vector3(w / 2f, h / 2f, 0f), new Vector3(w / 2f, -h / 2f, 0f) };
+			m.uv = new[] { new Vector2(u0, v0), new Vector2(u0, v1), new Vector2(u1, v1), new Vector2(u1, v0) };
+			m.colors = new[] { Color.white, Color.white, Color.white, Color.white };
+			m.triangles = new[] { 0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2 };
+			m.RecalculateBounds();
 		}
 
 		/// <summary>The item spawner's picture of an item (already in memory for the spawner), or null.</summary>
@@ -2886,11 +2910,12 @@ namespace StashBoard
 				if (_closing || token != _loadToken) yield break;
 			}
 			if (_closing || token != _loadToken || !Page.Entries.Contains(e) || _displayed.ContainsKey(e.Id) || _onDemand.Contains(e.Id)) yield break;
+			if (HolderElsewhere(e) != null || _away.Contains(e.Id)) yield break; // another board has it now
 			StashBoardPlugin.Log.LogInfo(e.DisplayName + " on the board was destroyed by something else; loading it again.");
 			StartCoroutine(LoadOnDemand(e, null));
 		}
 
-		/// <summary>Grip on an icon: load that item now, into the hand if the grip is still held.</summary>
+		/// <summary>An icon was pressed (PressIcon): load that item now, into the hand if the grip is still held.</summary>
 		private IEnumerator LoadOnDemand(StashEntry e, FVRViveHand hand)
 		{
 			int token = _loadToken;
@@ -2902,7 +2927,7 @@ namespace StashBoard
 			while (SpawnBlocked(modular) || SpawningNow(e))
 			{
 				yield return null;
-				if (token != _loadToken) { _onDemand.Remove(e.Id); yield break; }
+				if (token != _loadToken || !LoadingHere(e)) { _onDemand.Remove(e.Id); yield break; } // left, or it went to another board
 			}
 			long m0 = Perf.Now();
 			SpawnRequest req = StartSpawn(e, token, true);
@@ -2914,7 +2939,7 @@ namespace StashBoard
 				if (token != _loadToken) { Abandon(running); _onDemand.Remove(e.Id); yield break; }
 			}
 			_onDemand.Remove(e.Id);
-			if (token != _loadToken) yield break;
+			if (token != _loadToken || req.Abandoned) yield break;
 			long m1 = Perf.Now();
 			if (m0 > 0 && m1 > 0) Budget.Add(m1 - m0);
 			if (m0 > 0 && m1 > 0 && !_itemMeasured.ContainsKey(e.Id)) _itemMeasured[e.Id] = Math.Max(0L, m1 - m0);
@@ -2939,6 +2964,10 @@ namespace StashBoard
 				float gap = _cs * 0.12f;
 				s.W = e.W * _cs - gap;
 				s.H = e.H * _cs - gap;
+				s.X = e.X; s.Y = e.Y; s.CellsW = e.W; s.CellsH = e.H;
+				s.Rounds = RoundCount(e);
+				s.Capacity = e.Capacity;
+				s.Caliber = e.Caliber;
 				s.Fill = new GameObject("Card");
 				s.Fill.transform.SetParent(transform, false);
 				s.Fill.transform.localPosition = new Vector3(c.x, c.y, -0.001f);
@@ -2967,9 +2996,11 @@ namespace StashBoard
 				_cellsDirty = true;
 				if (StashBoardPlugin.MBOnCards.Value) RefreshMbText(e); // "+? MB" until it is measured; a kept page's items keep theirs
 			}
-			if (s.State != st)
+			bool now = s.State != st;
+			if (now)
 			{
 				s.State = st;
+				s.Vault = e.VaultJson;
 				Color tl, br, line;
 				CardColors(e, st, out tl, out br, out line);
 				if (_containerEntries.Contains(e.Id) && st == SlotState.Loaded) { tl.a = 0f; br.a = 0f; } // bags / rigs: no card color
@@ -2983,12 +3014,14 @@ namespace StashBoard
 				AddQuad(v, col, t, -s.W / 2f + r0, s.H / 2f - clw - Mathf.Min(_cs * 0.06f, 0.012f), s.W / 2f - r0, s.H / 2f - clw, hi, hi, hi0, hi0);
 				ApplyMesh(s.Mesh, v, col, t);
 			}
+			if (now && st != SlotState.Loading && e.Capacity > 0) RefreshCountText(e); // how full it is
 			if (st == SlotState.Error) _errorEntries.Add(e.Id); else _errorEntries.Remove(e.Id);
 			if (st == SlotState.MissingParts) _lossyEntries.Add(e.Id); else { _lossyEntries.Remove(e.Id); _modMissing.Remove(e.Id); }
 			if (st == SlotState.Icon) _iconEntries.Add(e.Id);
 			else
 			{
 				_iconEntries.Remove(e.Id);
+				_away.Remove(e.Id);
 				if (s.Icon != null) { Destroy(s.Icon); s.Icon = null; }
 				if (s.IconMesh != null) { Destroy(s.IconMesh); s.IconMesh = null; }
 			}
@@ -3019,10 +3052,21 @@ namespace StashBoard
 
 		private static readonly Color CapacityColor = new Color(0.40f, 0.66f, 1f, 1f);
 
-		/// <summary>Lower-right number: rounds in a stack (white; none for a round that cannot be stacked), or a magazine's / gun's most rounds (blue). Null = none.</summary>
+		/// <summary>
+		/// Lower-right number: rounds in a stack (none for a round that cannot be stacked); a magazine or gun: rounds in it / most it
+		/// takes ("17/30", "1+17/30"); while it loads only the most (blue). Null = none.
+		/// </summary>
 		private string CornerCount(StashEntry e, out Color color)
 		{
 			color = Color.white;
+			if (_ammoSlot)
+			{
+				// the AMMO tab's slot: how full it is
+				Displayed sd;
+				FireArmRoundType st;
+				int loaded, cap;
+				if (_displayed.TryGetValue(e.Id, out sd) && sd.Obj != null && MagState(sd.Obj, out st, out loaded, out cap)) return loaded + "/" + cap;
+			}
 			int n = RoundCount(e);
 			if (n > 0)
 			{
@@ -3032,6 +3076,13 @@ namespace StashBoard
 				if (r != null && n <= 1 && SlotMaxRounds(r) <= 1) return null;
 				return n.ToString();
 			}
+			Displayed shown;
+			Slot s;
+			string has = null;
+			if (_displayed.TryGetValue(e.Id, out shown) && shown.Obj != null) has = LoadedOf(shown.Obj);
+			else if (e.Capacity > 0 && _slots.TryGetValue(e.Id, out s) && (s.State == SlotState.Icon || s.State == SlotState.Error || s.State == SlotState.NotShown || s.State == SlotState.MissingParts))
+				has = LoadedInData(e);
+			if (has != null) return OutOf(has, e.Capacity);
 			if (e.Capacity > 0)
 			{
 				color = CapacityColor;
@@ -3050,14 +3101,25 @@ namespace StashBoard
 			foreach (SlotText st in s.Texts)
 			{
 				if (st.Go == null || st.Name != "SlotCount") continue;
-				st.Full = text ?? "";
+				string full = text ?? "";
+				if (full.Length != (st.Full ?? "").Length) FitCaliberAgain(s);
+				st.Full = full;
 				st.SetText(st.Full);
 				st.Main.color = col;
 				st.FitPass = 0;
 				st.FitFrame = Time.frameCount;
 				return;
 			}
-			if (text != null) AddCountText(s, e);
+			if (text == null) return;
+			AddCountText(s, e);
+			FitCaliberAgain(s);
+		}
+
+		/// <summary>The caliber has the room the number on its right leaves.</summary>
+		private static void FitCaliberAgain(Slot s)
+		{
+			foreach (SlotText st in s.Texts)
+				if (st.Go != null && st.Name == "SlotCaliber") st.FitPass = 0;
 		}
 
 		/// <summary>The card's name again (a stack's kinds and their counts change as rounds are added or taken).</summary>
@@ -3142,8 +3204,8 @@ namespace StashBoard
 
 		/// <summary>
 		/// Fit the card texts, from the font's own character widths (no waiting for the text to be drawn):
-		/// the whole text, or its start + "...". The caliber (lower left) may use the left 2/3 of the card, and is made
-		/// smaller on small cards so "5.56x45mm" fits.
+		/// the whole text, or its start + "...". The caliber (lower left) may use the left 2/3 of the card (less beside a long
+		/// number), and is made smaller on small cards so "5.56x45mm" fits.
 		/// </summary>
 		private void FitLabels()
 		{
@@ -3152,11 +3214,18 @@ namespace StashBoard
 			float unit = TextUnit();
 			foreach (Slot sl in _slots.Values)
 			{
-				SlotText cal = null;
+				SlotText cal = null, cnt = null;
 				foreach (SlotText st in sl.Texts)
-					if (st.Go != null && st.Name == "SlotCaliber") cal = st;
+				{
+					if (st.Go == null) continue;
+					if (st.Name == "SlotCaliber") cal = st;
+					else if (st.Name == "SlotCount") cnt = st;
+				}
 				if (cal == null || cal.FitPass >= 4) continue;
-				float avail = Mathf.Max(0.01f, sl.W * 2f / 3f - sl.Pad); // from the left edge to 2/3 of the card
+				float avail = sl.W * 2f / 3f - sl.Pad; // from the left edge to 2/3 of the card, and not into the number on the right
+				float cntW = cnt != null ? InkWidth(cnt.Main, cnt.Full) * cnt.Main.characterSize * unit : 0f;
+				if (cntW > 0f) avail = Mathf.Min(avail, sl.W - 2f * sl.Pad - cntW - 0.006f);
+				avail = Mathf.Max(0.01f, avail);
 				float baseSize = CaliberCharSize * _gu;
 				float refW = InkWidth(_font, 64, FontStyle.Normal, CaliberFitRef);
 				float size = refW > 0f ? Mathf.Clamp(avail / (refW * unit), baseSize * 0.6f, baseSize) : baseSize;
@@ -3369,17 +3438,23 @@ namespace StashBoard
 
 		private void RemoveSlot(StashEntry e)
 		{
+			RemoveSlotOf(e.Id);
+		}
+
+		private void RemoveSlotOf(string id)
+		{
 			Slot s;
-			if (_slots.TryGetValue(e.Id, out s))
+			if (_slots.TryGetValue(id, out s))
 			{
 				DestroySlot(s);
-				_slots.Remove(e.Id);
+				_slots.Remove(id);
 			}
-			_errorEntries.Remove(e.Id);
-			_lossyEntries.Remove(e.Id);
-			_modMissing.Remove(e.Id);
-			_iconEntries.Remove(e.Id);
-			if (_tooltipEntry == e) _tooltipEntry = null;
+			_errorEntries.Remove(id);
+			_lossyEntries.Remove(id);
+			_modMissing.Remove(id);
+			_iconEntries.Remove(id);
+			_away.Remove(id);
+			if (_tooltipEntry != null && _tooltipEntry.Id == id) _tooltipEntry = null;
 			_cellsDirty = true;
 		}
 
@@ -3391,6 +3466,7 @@ namespace StashBoard
 			_lossyEntries.Clear();
 			_modMissing.Clear();
 			_iconEntries.Clear();
+			_away.Clear();
 			_tooltipEntry = null;
 			_cellsDirty = true;
 		}
@@ -3413,7 +3489,7 @@ namespace StashBoard
 			return false;
 		}
 
-		private bool _tooltipModMissing, _tooltipIcon;
+		private bool _tooltipModMissing, _tooltipIcon, _tooltipAway, _tooltipJa;
 
 		/// <summary>An item of this board is pointed at (or reached) this frame.</summary>
 		private bool PointingAtItem()
@@ -3438,33 +3514,50 @@ namespace StashBoard
 				local = transform.InverseTransformPoint(_miniBoard.transform.TransformPoint(_miniBoard._tooltipLocal));
 				show = true;
 			}
+			bool del = !show && !_textHidden && PointingAtDeleted(); // an item of the side panel's DELETED list
+			if (del)
+			{
+				local = _delPointedAt;
+				DeletedTexts();
+				show = true;
+			}
 			if (!show)
 			{
 				if (_tooltipRoot != null && _tooltipRoot.activeSelf) _tooltipRoot.SetActive(false);
 				return;
 			}
-			StashEntry e = src._tooltipEntry;
-			bool modMissing = src._modMissing.Contains(e.Id);
-			bool isIcon = src._iconEntries.Contains(e.Id);
-			if (_tooltipFor != e || _tooltipForTrash != _trashMode || (object)_tooltipCal != (object)e.Caliber || _tooltipString == null || _tooltipModMissing != modMissing || _tooltipIcon != isIcon)
+			StashEntry e = del ? _delPointed.Item : src._tooltipEntry;
+			bool trash = _trashMode;
+			bool modMissing = !del && src._modMissing.Contains(e.Id);
+			bool isIcon = !del && src._iconEntries.Contains(e.Id), isAway = isIcon && src._away.Contains(e.Id);
+			if (del)
+			{
+				_tooltipFor = null; // made again for the next stored item
+				_tooltipString = _delPlate;
+			}
+			else if (_tooltipFor != e || _tooltipForTrash != _trashMode || (object)_tooltipCal != (object)e.Caliber || _tooltipString == null || _tooltipModMissing != modMissing || _tooltipIcon != isIcon || _tooltipAway != isAway || _tooltipJa != Ja)
 			{
 				_tooltipFor = e;
 				_tooltipForTrash = _trashMode;
 				_tooltipCal = e.Caliber;
 				_tooltipModMissing = modMissing;
 				_tooltipIcon = isIcon;
+				_tooltipAway = isAway;
+				_tooltipJa = Ja;
+				List<string> miss = null;
+				if (modMissing && !_trashMode) src._missingParts.TryGetValue(e.Id, out miss);
 				string name = TooltipName(e);
 				int nl = name.IndexOf('\n');
 				string first = nl < 0 ? name : name.Substring(0, nl), rest = nl < 0 ? "" : name.Substring(nl);
 				_tooltipString = (_trashMode ? "DELETE:  " : "") + first
 					+ (modMissing && !_trashMode ? "   (mod missing: not loaded)"
-					: src._viewOnly ? "   (open on another board: trigger / grip to use it here)"
-					: isIcon && !_trashMode ? "   (icon: trigger / grip to load)" : "") + rest;
+					: isAway && !_trashMode ? "   (on another board: trigger / grip brings it here)"
+					: isIcon && !_trashMode ? "   (icon: trigger / grip to load)" : "") + rest + (miss != null ? MissingLines(miss) : "");
 			}
 			string text = _tooltipString;
-			if (_tooltipTrash != _trashMode || _tooltipMeshId != e.Id)
+			if (_tooltipTrash != trash || _tooltipMeshId != e.Id)
 			{
-				_tooltipTrash = _trashMode;
+				_tooltipTrash = trash;
 				_tooltipMeshId = e.Id;
 				_tooltipW = -1f; // redraw in the other colors
 			}
@@ -3491,7 +3584,7 @@ namespace StashBoard
 
 			// Next to the pointer, in front of the items, kept on the board (on the side panel: not past its right edge)
 			float x, y;
-			if (src == this)
+			if (src == this && !del)
 			{
 				x = Mathf.Clamp(local.x + 0.02f * _ui, -_bw / 2f, _bw / 2f + 0.05f * _ui - w);
 				y = Mathf.Clamp(local.y + 0.02f * _ui + h, -_bh / 2f + h, _bh / 2f + 0.05f * _ui);
@@ -3520,9 +3613,9 @@ namespace StashBoard
 				List<Vector3> v = new List<Vector3>();
 				List<Color> col = new List<Color>();
 				List<int> t = new List<int>();
-				Color wt = _trashMode ? new Color(0.55f, 0.06f, 0.04f, 0.95f) : _pal.WindowTop;
-				Color wb = _trashMode ? new Color(0.30f, 0.03f, 0.02f, 0.95f) : _pal.WindowBottom;
-				Color wl = _trashMode ? new Color(1f, 0.80f, 0.10f, 1f) : _pal.WindowLine;
+				Color wt = trash ? new Color(0.55f, 0.06f, 0.04f, 0.95f) : _pal.WindowTop;
+				Color wb = trash ? new Color(0.30f, 0.03f, 0.02f, 0.95f) : _pal.WindowBottom;
+				Color wl = trash ? new Color(1f, 0.80f, 0.10f, 1f) : _pal.WindowLine;
 				AddRoundRect(v, col, t, Vector2.zero, w, h, Mathf.Min(w, h) * 0.10f, wt, wb, true, 0.002f * _ui, wl);
 				ApplyMesh(_tooltipMesh, v, col, t);
 			}
@@ -3749,8 +3842,18 @@ namespace StashBoard
 			Vector3 s = lb.size;
 			float sz = Mathf.Abs(m.m20) * s.x + Mathf.Abs(m.m21) * s.y + Mathf.Abs(m.m22) * s.z; // depth
 			scale = 1f; // full size, even if it reaches past its cells
+			float cz = FrameMidZ - ItemForward; // may reach behind the cards: the well is there for that
+			if (_ammoSlot)
+			{
+				// the AMMO tab's slot: as big as on the board's grid, smaller if it would not fit; in front of the panel
+				float ex = Mathf.Abs(m.m00) * s.x + Mathf.Abs(m.m01) * s.y + Mathf.Abs(m.m02) * s.z;
+				float ey = Mathf.Abs(m.m10) * s.x + Mathf.Abs(m.m11) * s.y + Mathf.Abs(m.m12) * s.z;
+				float room = _cs * 0.90f;
+				scale = Mathf.Min(_miniParent != null ? _miniParent._scale / Mathf.Max(0.01f, _scale) : 1f, Mathf.Min(room / Mathf.Max(0.001f, ex), room / Mathf.Max(0.001f, ey)));
+				cz = Mathf.Min(cz, -sz * scale * 0.5f - 0.004f);
+			}
 			Vector2 c = FootprintCenter(x, y, w, h);
-			Vector3 desiredCenter = new Vector3(c.x, c.y, FrameMidZ - ItemForward); // may reach behind the cards: the well is there for that
+			Vector3 desiredCenter = new Vector3(c.x, c.y, cz);
 			localPos = desiredCenter - localRot * (lb.center * scale);
 			frontZ = desiredCenter.z - sz * scale * 0.5f;
 		}
@@ -3911,6 +4014,7 @@ namespace StashBoard
 					src += " (kept)";
 				}
 			}
+			if (_ammoSlot) w = h = 1; // the AMMO tab's slot is one cell
 			longCm = a * 100f;
 			shortCm = b * 100f;
 			depth = ez;
@@ -4088,7 +4192,6 @@ namespace StashBoard
 		/// </summary>
 		private void DeletePage()
 		{
-			if (_viewOnly) { Flash(L("This page is open on another board", "このページは別のボードで開いています")); return; }
 			int n = Page.Entries.Count;
 			bool last = Group.Pages.Count <= 1;
 			if (n == 0)
@@ -4108,13 +4211,19 @@ namespace StashBoard
 			string body = last
 				? L("Delete the " + n + " item(s) on this page?\n(only page: the page stays)", "このページのアイテム " + n + " 個を削除しますか？\n（最後の1ページなので、ページは残ります）")
 				: L("Delete page " + (page + 1) + " and its " + n + " item(s)?", (page + 1) + " ページ目と、そのアイテム " + n + " 個を削除しますか？");
-			OpenConfirm("DELETE", body + L("\nCannot be undone.", "\n元に戻せません。"), "DELETE", () => DeletePageWithItems(page, last));
+			OpenConfirm("DELETE", body + L("\nThe items go to DELETED (side panel).", "\nアイテムは DELETED（横のパネル）に残ります。"), "DELETE", () => DeletePageWithItems(page, last));
 		}
 
 		private void DeletePageWithItems(int page, bool keepPage)
 		{
 			if (page != _pageIndex) return;
 			int n = Page.Entries.Count;
+			List<DeletedItem> gone = new List<DeletedItem>();
+			foreach (Board b in All)
+				if (b != null && b != this && !b._closing && b._pageRef == Page) b.LetGoAll(); // what other boards show of it
+			foreach (Displayed d in new List<Displayed>(_displayed.Values)) ReadBeforeDelete(d);
+			foreach (StashEntry e in Page.Entries) Remember(e, DeletedBy.Page, gone);
+			bool kept = AddDeleted(gone);
 			DiscardShownItems();
 			if (keepPage) Page.Entries.Clear();
 			else Group.Pages.RemoveAt(page);
@@ -4122,7 +4231,7 @@ namespace StashBoard
 			StashBoardPlugin.Log.LogInfo("Trash: deleted " + (keepPage ? "" : "page " + (page + 1) + " of " + Group.Name + " with ") + n + " item(s).");
 			ShowPage(Mathf.Min(page, Group.Pages.Count - 1));
 			FixOthers();
-			Flash(L(n + " item(s) deleted", n + " 個のアイテムを削除しました"));
+			Flash(L(n + " item(s) deleted", n + " 個のアイテムを削除しました") + KeptNote(kept));
 		}
 
 		/// <summary>Remove the shown items without saving them back (they are being deleted).</summary>
@@ -4145,10 +4254,20 @@ namespace StashBoard
 		/// <summary>Trash mode: delete one stored item (its data and the shown copy).</summary>
 		private void DeleteEntry(StashEntry e)
 		{
-			if (_viewOnly) return;
 			if (e == null || !Page.Entries.Contains(e)) return;
+			Board other = HolderElsewhere(e);
 			Displayed d;
-			if (_displayed.TryGetValue(e.Id, out d))
+			if (other != null)
+			{
+				if (other._displayed.TryGetValue(e.Id, out d) && InHand(d)) return; // taken from there at this moment
+				other.LetGo(e); // read back and removed there
+				other.RemoveSlot(e);
+			}
+			if (_displayed.TryGetValue(e.Id, out d)) ReadBeforeDelete(d);
+			List<DeletedItem> gone = new List<DeletedItem>();
+			Remember(e, DeletedBy.TrashMode, gone);
+			bool kept = AddDeleted(gone);
+			if (d != null)
 			{
 				_displayed.Remove(e.Id);
 				if (d.Obj != null)
@@ -4165,7 +4284,7 @@ namespace StashBoard
 			RemoveSlot(e);
 			SaveSoon();
 			StashBoardPlugin.Log.LogInfo("Trash: deleted " + e.DisplayName + " (" + e.ItemID + ") from " + Group.Name + " page " + (_pageIndex + 1) + ".");
-			Flash(L("Deleted " + NameOf(e), NameOf(e) + " を削除しました"));
+			Flash(L("Deleted " + NameOf(e), NameOf(e) + " を削除しました") + KeptNote(kept));
 		}
 
 		// ---------- page sets (drop-down list) ----------
@@ -4185,11 +4304,30 @@ namespace StashBoard
 			_ddAnchor = anchor;
 			_ddSelected = selected;
 			_ddPick = pick;
+			_ddNames = _ddNotes = null;
+			_ddWidth = 0f;
+			OpenDropdown();
+		}
+
+		// another list than the sets: its names, what stands right of them, and how wide it is at least
+		private List<string> _ddNames, _ddNotes;
+		private float _ddWidth;
+
+		/// <summary>A list of something else than the sets, opened the same way.</summary>
+		private void OpenListFor(BoardButton anchor, float width, List<string> names, List<string> notes, int selected, Action<int> pick)
+		{
+			_ddAnchor = anchor;
+			_ddSelected = selected;
+			_ddPick = pick;
+			_ddNames = names;
+			_ddNotes = notes;
+			_ddWidth = width;
+			_ddPage = Mathf.Max(0, selected) / SetRowsVisible;
 			OpenDropdown();
 		}
 
 		/// <summary>
-		/// List of page sets under the selector: 7 at a time. With more, a column on the right: up / down triangles change the page,
+		/// List of page sets (or of something else: OpenListFor) under the selector: 7 at a time. With more, a column on the right: up / down triangles change the page,
 		/// the bar between shows where you are, and "1 - 7 of 9" under the list.
 		/// </summary>
 		private void OpenDropdown()
@@ -4199,7 +4337,7 @@ namespace StashBoard
 			_dropdownRoot = new GameObject("PageSetList");
 			_dropdownRoot.transform.SetParent(transform, false);
 			float u = _ui;
-			int n = Data.Groups.Count;
+			int n = _ddNames != null ? _ddNames.Count : Data.Groups.Count;
 			int pages = Mathf.Max(1, (n + SetRowsVisible - 1) / SetRowsVisible);
 			_ddPage = Mathf.Clamp(_ddPage, 0, pages - 1);
 			bool paged = n > SetRowsVisible;
@@ -4207,12 +4345,14 @@ namespace StashBoard
 			float rh = 0.05f * u, gap = 0.004f * u, pad = 0.008f * u, sc = 0.05f * u, footH = paged ? 0.034f * u : 0f;
 			BoardButton anchor = _ddAnchor ?? _groupButton;
 			Action<int> pick = _ddPick ?? SelectGroup;
-			float gx = anchor.LocalPos.x, W = anchor.Size.x;
+			float W = Mathf.Max(anchor.Size.x, _ddWidth);
+			float gx = anchor.LocalPos.x + (anchor.Size.x - W) / 2f; // a wider list reaches out to the left
 			float nameW = paged ? W - sc - gap * 2f : W;
 			float nameX = gx - W / 2f + nameW / 2f;
 			float colX = gx + W / 2f - sc / 2f;
 			float top = anchor.LocalPos.y - anchor.Size.y / 2f - 0.006f * u; // top of the first row
 			float listH = rows * rh + (rows - 1) * gap + footH + pad * 2f;
+			top = Mathf.Max(top, _panelBot + 0.004f * u + listH - pad); // not below the panel
 			{
 				// backing panel with an accent line on top
 				MakeMeshObject("ListBack", _dropdownRoot.transform, new Vector3(gx, top + pad - listH / 2f, -0.028f), ListBackMesh(W + pad * 2f, listH), _matDlgInset);
@@ -4225,20 +4365,26 @@ namespace StashBoard
 				if (i >= n) break;
 				int gi = i;
 				float ry = y - k * (rh + gap);
-				BoardButton b = AddButton(Data.Groups[i].Name, new Vector3(nameX, ry, -0.03f), new Vector2(nameW, rh), () => pick(gi), 1, _dropdownRoot.transform);
+				BoardButton b = AddButton(_ddNames != null ? _ddNames[i] : Data.Groups[i].Name, new Vector3(nameX, ry, -0.03f), new Vector2(nameW, rh), () => pick(gi), 1, _dropdownRoot.transform);
 				b.Lit = i == (anchor == _groupButton ? _groupIndex : _ddSelected);
 				// the name on the left, how much the set holds on the right
-				StashGroup sg = Data.Groups[i];
-				int sp = sg.Pages != null ? sg.Pages.Count : 0, si = 0;
-				if (sg.Pages != null) foreach (StashPage spg in sg.Pages) if (spg != null && spg.Entries != null) si += spg.Entries.Count;
+				string note;
+				if (_ddNames != null) note = _ddNotes[i];
+				else
+				{
+					StashGroup sg = Data.Groups[i];
+					int sp = sg.Pages != null ? sg.Pages.Count : 0, si = 0;
+					if (sg.Pages != null) foreach (StashPage spg in sg.Pages) if (spg != null && spg.Entries != null) si += spg.Entries.Count;
+					note = L(sp + (sp == 1 ? " page   " : " pages   ") + si + (si == 1 ? " item" : " items"), sp + " ページ   " + si + " 個");
+				}
 				if (b.Label != null)
 				{
 					b.Label.anchor = TextAnchor.MiddleLeft;
 					b.Label.transform.localPosition = new Vector3(nameX - nameW / 2f + 0.014f * u, ry, -0.032f);
-					FitTextSize(b.Label, nameW * 0.56f);
+					FitTextSize(b.Label, nameW * (_ddNames != null ? 0.72f : 0.56f));
 				}
 				TextMesh cnt = MakeText("SetCount", new Vector3(nameX + nameW / 2f - 0.014f * u, ry, -0.032f), 0.0021f * u, TextAnchor.MiddleRight);
-				cnt.text = L(sp + (sp == 1 ? " page   " : " pages   ") + si + (si == 1 ? " item" : " items"), sp + " ページ   " + si + " 個");
+				cnt.text = note;
 				cnt.GetComponent<MeshRenderer>().sharedMaterial = _dlgTextMat; // drawn on top, like the list's names
 				cnt.color = new Color(_pal.Muted.r, _pal.Muted.g, _pal.Muted.b, 0.9f);
 				ToParent(cnt.gameObject, _dropdownRoot.transform);
@@ -4404,34 +4550,41 @@ namespace StashBoard
 		private void ClearTable()
 		{
 			ItemsOnTable();
-			int n = 0;
-			List<string> names = new List<string>();
+			List<FVRPhysicalObject> objs = new List<FVRPhysicalObject>();
 			foreach (Rigidbody rb in _tableRiders)
 			{
-				if (rb == null) continue;
-				FVRPhysicalObject o = rb.GetComponent<FVRPhysicalObject>();
-				if (o == null || IsViseThing(o)) continue;
-				if (names.Count < 12) names.Add(o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name);
-				Destroy(o.gameObject);
-				n++;
+				FVRPhysicalObject o = rb != null ? rb.GetComponent<FVRPhysicalObject>() : null;
+				if (o != null && !IsViseThing(o)) objs.Add(o);
 			}
 			_tableRiders.Clear();
+			bool kept = AddDeleted(RememberTable(objs)); // all of them before any goes
+			List<string> names = new List<string>();
+			foreach (FVRPhysicalObject o in objs)
+			{
+				if (names.Count < 12) names.Add(o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name);
+				DestroyShown(o); // a bag: with what is in it
+			}
+			int n = objs.Count;
 			if (n == 0)
 			{
 				Flash(L("Nothing on the table", "テーブルの上には何もありません"));
 				return;
 			}
 			StashBoardPlugin.Log.LogInfo("Clear table: deleted " + n + " item(s): " + string.Join(", ", names.ToArray()) + (n > names.Count ? ", ..." : "") + ".");
-			Flash(L("Deleted " + n + " item(s) from the table", "テーブルの上の " + n + " 個を削除しました"));
+			Flash(L("Deleted " + n + " item(s) from the table", "テーブルの上の " + n + " 個を削除しました") + KeptNote(kept));
 		}
 
 		/// <summary>An item let go over the bin.</summary>
 		private void TrashObject(FVRPhysicalObject o)
 		{
 			string name = o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name;
+			List<DeletedItem> gone = new List<DeletedItem>();
+			DeletedItem it = RememberLoose(o, DeletedBy.Bin);
+			if (it != null) gone.Add(it);
+			bool kept = AddDeleted(gone);
 			StashBoardPlugin.Log.LogInfo("Trash: deleted " + name + " (dropped on the bin).");
-			Destroy(o.gameObject);
-			Flash(L("Deleted " + name, name + " を削除しました"));
+			DestroyShown(o); // a bag: with what is in it
+			Flash(L("Deleted " + name, name + " を削除しました") + KeptNote(kept));
 		}
 
 		// ---------- windows (options / confirm) ----------
@@ -5240,10 +5393,10 @@ namespace StashBoard
 			long m, d = _itemData[e.Id];
 			bool measured = _itemMeasured.TryGetValue(e.Id, out m);
 			// first line: the size "Icons from" is compared with, the whole item (read when shown; before that, its mod files);
-			// orange when it would be shown as a picture while it is not in memory
+			// orange when it is heavy enough to be shown as a picture
 			long size = e.ItemKB > 0 ? e.ItemKB * 1024L : Math.Max(0L, d);
 			string t = e.ItemKB > 0 ? "item " + SmallMB(size) + " MB" : d > 0 ? "files " + SmallMB(d) + " MB" : "item ?";
-			t += "\n" + (_iconEntries.Contains(e.Id) ? "not loaded" : measured ? "+" + SmallMB(m) + " MB" : "+? MB");
+			t += "\n" + (_iconEntries.Contains(e.Id) && !_away.Contains(e.Id) ? "not loaded" : measured ? "+" + SmallMB(m) + " MB" : "+? MB");
 			if (size >= HeavyLimit) color = new Color(1f, 0.58f, 0.30f, 1f);
 			return t;
 		}
@@ -5482,7 +5635,7 @@ namespace StashBoard
 			{ "How many", "How many pages you left stay ready (1 - 20). The oldest goes first." },
 			{ "Last page of each set", "With Keep pages ON: the page you leave when switching sets\nalso stays ready (not counted in How many)." },
 			// ICONS
-			{ "Use icons", "Heavy items (see Icons from) not yet in memory show as their\nitem spawner picture. Point at one: trigger loads it,\ngrip loads it into your hand." },
+			{ "Use icons", "Heavy items (see Icons from) show as their item spawner picture\nuntil you press one: trigger loads it, grip loads it into your hand.\nOnce loaded, it stays real until you close the game." },
 			{ "Icons from", "Items this heavy or heavier show as icons (0 = all).\nThe whole item counts, attachments included." },
 			{ "Modular as icons", "Modular Workshop guns show as icons until you trigger\nor grip one, whatever their size (MB)." },
 			// below the tabs above
@@ -5742,8 +5895,13 @@ namespace StashBoard
 		/// <summary>How many rounds a slot holds: H3VR = as many as can be palmed, EFT like = per caliber (AmmoStacks).</summary>
 		private int SlotMaxRounds(FVRFireArmRound r)
 		{
-			if (Group.AmmoMode == 2) return AmmoStacks.MaxPerSlot;
-			if (Group.AmmoMode != 1) return Mathf.Min(AmmoStacks.MaxPerSlot, ItemState.StackMax(r));
+			return MaxRoundsPerSlot(r, Group);
+		}
+
+		private int MaxRoundsPerSlot(FVRFireArmRound r, StashGroup g)
+		{
+			if (g.AmmoMode == 2) return AmmoStacks.MaxPerSlot;
+			if (g.AmmoMode != 1) return Mathf.Min(AmmoStacks.MaxPerSlot, ItemState.StackMax(r));
 			Displayed d;
 			float real = 1f; // how much smaller than real the round is shown (to measure calibers not in the list)
 			if (r != null && _displayedByObj.TryGetValue(r, out d) && d.OrigScale.x > 1e-4f) real = r.transform.lossyScale.x / d.OrigScale.x;
@@ -6201,15 +6359,15 @@ namespace StashBoard
 			}
 		}
 
-		private void Flash(string text)
+		private void Flash(string text, float secs = 2.5f)
 		{
 			if (IsMini && _miniParent != null)
 			{
-				_miniParent.Flash(text); // shown on the board's top display
+				_miniParent.Flash(text, secs); // shown on the board's top display
 				return;
 			}
 			_flashText = text;
-			_flashUntil = Time.unscaledTime + 2.5f;
+			_flashUntil = Time.unscaledTime + secs;
 		}
 
 		private void ShowPage(int index)
@@ -6225,30 +6383,26 @@ namespace StashBoard
 			ClearSlots();
 			_groupRef = Group;
 			_pageRef = Page;
-			// Another board shows this page with its items: here it shows them as icons (trigger / grip one moves the page here)
-			_viewOnly = OwnerOf(Page, this) != null;
-			if (_viewOnly)
-			{
-				ShowViewOnly();
-				Perf.Note("showed page " + (_pageIndex + 1) + " as icons (open on another board)");
-				StartPreload();
-				UpdateTexts();
-				return;
-			}
 			DropKeptElsewhere(Page, this); // another board keeps it hidden: its copy goes, this one loads it
 			PruneKept();
 			KeptPage kp = TakeKept(Page);
 			List<StashEntry> toLoad = new List<StashEntry>();
-			int restored = 0;
+			int restored = 0, away = 0;
 			foreach (StashEntry e in Page.Entries)
 			{
+				if (HolderElsewhere(e) != null)
+				{
+					ShowAway(e); // another board shows this page and has the item
+					away++;
+					continue;
+				}
 				KeptItem k = kp != null ? kp.Items.Find(x => x.D.Entry == e) : null;
 				if (k != null && RestoreKept(k)) { kp.Items.Remove(k); restored++; continue; }
 				SetSlot(e, SlotState.Loading);
 				toLoad.Add(e);
 			}
 			if (kp != null) DestroyKept(kp); // items no longer on the page (or moved) while it was hidden
-			Perf.Note("showed page " + (_pageIndex + 1) + " (" + restored + " kept, " + toLoad.Count + " to load)");
+			Perf.Note("showed page " + (_pageIndex + 1) + " (" + restored + " kept, " + toLoad.Count + " to load" + (away > 0 ? ", " + away + " on another board" : "") + ")");
 			FlashSource(restored, toLoad);
 			StartCoroutine(LoadPage(_loadToken, toLoad, restored));
 			StartPreload(); // around this page (waits until it has loaded)
@@ -6264,22 +6418,20 @@ namespace StashBoard
 			HidePage(false);
 		}
 
-		/// <summary>leavingSet: switching to another set: this page is where the set opens next time (kept with Last page of each set).
-		/// forTakeOver: another board takes the page (its items are re-read and removed here, not kept).</summary>
-		private void HidePage(bool leavingSet, bool forTakeOver = false)
+		/// <summary>leavingSet: switching to another set: this page is where the set opens next time (kept with Last page of each set).</summary>
+		private void HidePage(bool leavingSet)
 		{
 			_loadToken++;
 			_loading = false;
 			bool changed = false;
-			bool wasViewOnly = _viewOnly;
-			_viewOnly = false;
-			StashPage leaving = Data != null && _groupIndex >= 0 && _groupIndex < Data.Groups.Count && _pageIndex >= 0 && _pageIndex < Group.Pages.Count ? Page : null;
-			// a board that shows this page as icons gets it (with its items) when this one leaves it or closes
-			Board heir = !wasViewOnly && !forTakeOver && !_noHandover && !_closingAll && leaving != null ? ViewerOf(leaving, this) : null;
+			StashPage leaving = Data != null && _groupRef != null && _pageRef != null && (_ammoSlot || Data.Groups.Contains(_groupRef)) && _groupRef.Pages.Contains(_pageRef) ? _pageRef : null;
+			// another board showing this page gets its items when this one leaves it or closes
+			Board heir = !_noHandover && !_closingAll ? SharerOf(leaving, this) : null;
+			List<Displayed> give = new List<Displayed>();
 			// KEEP PAGES: the items of the page you leave stay, hidden, and come back at once
 			KeptPage kp = null;
-			if (StashBoardPlugin.KeepPages.Value && !IsMini && !_closing && !wasViewOnly && !forTakeOver && heir == null && leaving != null)
-				kp = new KeptPage { Page = Page, Group = Group, Layout = LayoutKey(), Used = Time.unscaledTime,
+			if (StashBoardPlugin.KeepPages.Value && !IsMini && !_closing && heir == null && leaving != null)
+				kp = new KeptPage { Page = leaving, Group = _groupRef, Layout = LayoutKey(), Used = Time.unscaledTime,
 					Pinned = leavingSet && StashBoardPlugin.OnePerSet.Value };
 			System.Diagnostics.Stopwatch hideWatch = _displayed.Count > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
 			int rescans = 0, rescanChanged = 0;
@@ -6293,7 +6445,9 @@ namespace StashBoard
 					if (Rescan(d)) { changed = true; rescanChanged++; }
 				}
 				// only items that have settled (their parts built, size checked); others load again
-				if (kp != null && Time.unscaledTime - d.ShownAt > 2.5f && kp.Page.Entries.Contains(d.Entry)) KeepItem(kp, d);
+				bool ready = leaving != null && Settled(d) && leaving.Entries.Contains(d.Entry);
+				if (ready && heir != null && !InHand(d)) give.Add(d);
+				else if (ready && kp != null) KeepItem(kp, d);
 				else DestroyShown(d.Obj);
 			}
 			if (kp != null && kp.Items.Count > 0)
@@ -6305,47 +6459,28 @@ namespace StashBoard
 				TrimKept();
 			}
 			if (hideWatch != null) Perf.Note("left the page: " + rescans + " item(s) re-read (" + rescanChanged + " changed) in " + hideWatch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms"
-				+ (kp != null ? ", " + kp.Items.Count + " kept" : ""));
+				+ (kp != null ? ", " + kp.Items.Count + " kept" : "") + (give.Count > 0 ? ", " + give.Count + " for another board" : ""));
 			_displayed.Clear();
 			_displayedByObj.Clear();
 			ClearSlots();
 			_pageRef = null;
 			if (changed) SaveSoon(); // an item changed while shown (magazine out etc.)
-			if (heir != null) heir._reshowPending = true; // loads it next frame
+			if (give.Count > 0) heir.AdoptAll(give, this);
+			if (leaving != null)
+				foreach (Board b in All)
+					if (b != null && b != this && !b._closing && b._pageRef == leaving)
+					{
+						b._syncAt = 0f; // loads the rest
+						b._syncDue = true;
+					}
 		}
 
-		// ---------- more than one board ----------
+		// ---------- more than one board (the same page on several: Shared.cs) ----------
 
 		private StashGroup _groupRef;   // what this board shows (the indices move when sets / pages are added, moved, deleted)
 		private StashPage _pageRef;     // null while no page is shown
-		private bool _viewOnly;         // the page is shown on another board: here only as icons
 		private bool _noHandover;       // rebuilding: the page stays with this board
-		private bool _reshowPending;    // the board that had this page left it: load it here
-		private static int _dataRev;    // counts stash changes: a board showing icons for another board's page redraws them
-		private int _viewRev = -1;
-		private float _viewRedrawAt;
-		private StashEntry _takeGrabEntry;  // grip on an icon of another board's page: into this hand once it is here
-		private FVRViveHand _takeGrabHand;
-		private float _takeGrabUntil;
 		private bool _preloadElsewhere;     // another board does the preloading
-
-		/// <summary>The board (other than except) that shows page p with its items.</summary>
-		private static Board OwnerOf(StashPage p, Board except)
-		{
-			if (p == null) return null;
-			foreach (Board b in All)
-				if (b != null && b != except && !b._closing && !b._viewOnly && b._pageRef == p) return b;
-			return null;
-		}
-
-		/// <summary>A board (other than except) that shows page p as icons.</summary>
-		private static Board ViewerOf(StashPage p, Board except)
-		{
-			if (p == null) return null;
-			foreach (Board b in All)
-				if (b != null && b != except && !b._closing && b._viewOnly && b._pageRef == p) return b;
-			return null;
-		}
 
 		/// <summary>Other boards keeping page p hidden drop their copy (this board loads it; two copies would be two of each item).</summary>
 		private static void DropKeptElsewhere(StashPage p, Board except)
@@ -6367,73 +6502,6 @@ namespace StashBoard
 			return false;
 		}
 
-		/// <summary>The page's items as icons (the page is open on another board).</summary>
-		private void ShowViewOnly()
-		{
-			_viewRev = _dataRev;
-			ClearSlots();
-			foreach (StashEntry e in Page.Entries) ShowIcon(e);
-		}
-
-		/// <summary>Trigger / grip on an icon of a page another board has: the page moves to this board, the other one shows icons.</summary>
-		private void TakeOver(StashEntry e, FVRViveHand hand)
-		{
-			if (!_viewOnly || _closing) return;
-			StashPage p = Page;
-			Board owner = OwnerOf(p, this);
-			if (owner != null) owner.HidePage(false, true); // its items are read back into the stash and removed there
-			if (hand != null && hand.Input.GripDown && e != null)
-			{
-				_takeGrabEntry = e;
-				_takeGrabHand = hand;
-				_takeGrabUntil = Time.unscaledTime + 30f;
-			}
-			ShowPage(_pageIndex);
-			if (owner != null && !owner._closing) owner.ShowPage(owner._pageIndex); // icons there now
-			Buzz(hand, 2);
-			Flash(L("This page is used here now", "このページをこのボードで使います"));
-			StashBoardPlugin.Log.LogInfo("Page " + (_pageIndex + 1) + " of " + Group.Name + " moved to another board.");
-		}
-
-		/// <summary>Every frame: take a page the other board left, redraw icons after changes, hand over a gripped item.</summary>
-		private void UpdateMultiBoard()
-		{
-			if (_reshowPending)
-			{
-				_reshowPending = false;
-				if (_viewOnly && OwnerOf(Page, this) == null) ShowPage(_pageIndex);
-			}
-			if (_viewOnly && _viewRev != _dataRev && Time.unscaledTime >= _viewRedrawAt)
-			{
-				_viewRedrawAt = Time.unscaledTime + 0.3f;
-				ShowViewOnly();
-			}
-			if (_takeGrabHand != null)
-			{
-				FVRViveHand h = _takeGrabHand;
-				StashEntry e = _takeGrabEntry;
-				Displayed gd;
-				if (Time.unscaledTime > _takeGrabUntil || !h.Input.GripPressed || h.CurrentInteractable != null || _viewOnly || e == null || !Page.Entries.Contains(e))
-				{
-					_takeGrabHand = null;
-					_takeGrabEntry = null;
-				}
-				else if (_iconEntries.Contains(e.Id))
-				{
-					_takeGrabHand = null;
-					_takeGrabEntry = null;
-					if (!_onDemand.Contains(e.Id)) StartCoroutine(LoadOnDemand(e, h)); // a heavy item here too: load it, into the hand
-				}
-				else if (_displayed.TryGetValue(e.Id, out gd) && gd.Obj != null)
-				{
-					_retrieveHand = h;
-					_retrieveEntry = e;
-					_takeGrabHand = null;
-					_takeGrabEntry = null;
-				}
-			}
-		}
-
 		/// <summary>Sets or pages were added, moved or deleted: the other boards find what they show again.</summary>
 		private void FixOthers()
 		{
@@ -6443,7 +6511,7 @@ namespace StashBoard
 
 		private void FixIndices()
 		{
-			if (_groupRef == null) return;
+			if (_groupRef == null || _ammoSlot) return;
 			int gi = Data.Groups.IndexOf(_groupRef);
 			if (gi < 0)
 			{
@@ -6572,7 +6640,7 @@ namespace StashBoard
 			foreach (StashEntry e in list)
 			{
 				if (token != _loadToken) { Abandon(running); yield break; }
-				if (!Page.Entries.Contains(e)) continue;
+				if (!Page.Entries.Contains(e) || !LoadingHere(e)) continue; // gone, or with another board now
 				bool modular = LooksModular(e);
 				float waited = 0f;
 				while (Reap(running) >= parallel || SpawnBlocked(modular) || SpawningNow(e))
@@ -6583,6 +6651,7 @@ namespace StashBoard
 				}
 				if (waited >= 1f && (modular || SpawningNow(e)))
 					StashBoardPlugin.Detail("Waited " + waited.ToString("0.0", CultureInfo.InvariantCulture) + " s for other items to finish loading before " + e.DisplayName + ".");
+				if (!LoadingHere(e) || _onDemand.Contains(e.Id)) continue;
 				long m0 = measure ? Perf.Now() : -1;
 				SpawnRequest req = StartSpawn(e, token);
 				if (req == null) continue;
@@ -6692,6 +6761,13 @@ namespace StashBoard
 				if (b != null) b.ViseLoaderFailed(req);
 				return;
 			}
+			if (req.Taking != null)
+			{
+				if (b == null) return;
+				b.TakeDone(req.Taking);
+				b.Flash(L("Could not load " + name, name + " を読み込めませんでした"));
+				return;
+			}
 			try
 			{
 				if (b != null && !b._closing && !req.Abandoned && req.Token == b._loadToken && b.Page != null && b.Page.Entries.Contains(req.Entry))
@@ -6780,14 +6856,12 @@ namespace StashBoard
 
 			if (StashBoardPlugin.MBOnCards.Value) NoteItemData(e, vf);
 
-			// Use icons: a large item whose data is not in memory yet waits as a picture (grip loads it);
-			// Modular as icons: every Modular Workshop gun does
-			bool modularIcon = StashBoardPlugin.ModularIcons.Value && LooksModular(e);
-			if (!allowHeavy && (StashBoardPlugin.UseIcons.Value || modularIcon))
+			// Use icons: a large item waits as a picture until it is pressed; Modular as icons: every Modular Workshop gun does
+			if (!allowHeavy && !_ammoSlot)
 			{
 				bool whole;
-				long hb = IconCost(e, vf, out whole);
-				if (modularIcon || hb >= HeavyLimit)
+				long hb;
+				if (WaitsAsIcon(e, vf, out hb, out whole))
 				{
 					_heavyBytes[e.Id] = hb;
 					if (whole) _heavyWhole.Add(e.Id); else _heavyWhole.Remove(e.Id);
@@ -6851,6 +6925,7 @@ namespace StashBoard
 			{
 				SpawnRequest req = running[i];
 				if (req.Done) { running.RemoveAt(i); continue; }
+				if (req.Abandoned) { running.RemoveAt(i); continue; } // given to another board
 				if (Time.realtimeSinceStartup - req.Started < SpawnTimeoutSecs) continue;
 				req.Abandoned = true;
 				ReleaseShim(req);
@@ -6924,7 +6999,7 @@ namespace StashBoard
 			RegisterParts(d.Obj);
 			if (_modal != ModalKind.None) LockItem(d.Obj);
 			SetSlot(e, d.Lossy || _missingParts.ContainsKey(e.Id) ? SlotState.MissingParts : SlotState.Loaded);
-			if (d.Obj is FVRFireArmRound) RefreshCountText(e);
+			RefreshCountText(e);
 			SetCardTextDepth(e, d.FrontZ);
 			if (ItemState.ApplicableParts(e.Parts) > 0) StartCoroutine(ReapplyParts(d)); // a script may have reset a stock when shown again
 			return true;
@@ -7115,9 +7190,9 @@ namespace StashBoard
 					VaultFile vf = null;
 					try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
 					catch (Exception) { }
+					long hb;
 					bool whole;
-					if (StashBoardPlugin.ModularIcons.Value && LooksModular(e)) { heavy++; continue; } // shown as an icon anyway
-					if (StashBoardPlugin.UseIcons.Value && IconCost(e, vf, out whole) >= HeavyLimit) { heavy++; continue; } // shown as an icon anyway
+					if (WaitsAsIcon(e, vf, out hb, out whole)) { heavy++; continue; } // shown as an icon anyway
 					foreach (string id in ElementIds(vf))
 					{
 						if (!seen.Add(id)) continue;
@@ -7437,13 +7512,14 @@ namespace StashBoard
 			o.transform.localPosition = lpos;
 			_displayed[e.Id] = d;
 			_displayedByObj[o] = d;
+			_shownReal.Add(e.Id);
 			RegisterParts(o); // touched anywhere, it is taken whole
 			KeepOffMovementLayers(d);
 			AddItemPointables(d);
 			PlaceCardHit(d);
 			if (_modal != ModalKind.None) LockItem(o);
 			SetSlot(e, lossy ? SlotState.MissingParts : SlotState.Loaded);
-			if (o is FVRFireArmRound) RefreshCountText(e); // now known whether this round can be stacked
+			RefreshCountText(e); // now known whether this round can be stacked, how full a magazine is
 			SetCardTextDepth(e, d.FrontZ);
 			UpdateCaliber(e, o);
 			// Some modular guns finish building their parts a little after spawning: fit again shortly,
@@ -7545,7 +7621,8 @@ namespace StashBoard
 				t += Time.unscaledDeltaTime;
 				yield return null;
 			}
-			if (d.Obj != null && _displayed.ContainsKey(d.Entry.Id))
+			Displayed now;
+			if (d.Obj != null && _displayed.TryGetValue(d.Entry.Id, out now) && now == d)
 			{
 				KeepOffMovementLayers(d); // parts that appeared later
 				RegisterParts(d.Obj);
@@ -7979,43 +8056,68 @@ namespace StashBoard
 			foreach (Displayed d in _displayed.Values)
 			{
 				if (d.Obj == null || d.Entry == null) continue;
+				if (d.Obj is FVRFireArmRound) continue;
 				int cap = CapacityOf(d.Obj);
 				if (cap != d.Entry.Capacity)
 				{
 					d.Entry.Capacity = cap;
 					MarkDirty();
-					RefreshCountText(d.Entry);
 				}
-				SetLoadedText(d.Entry, LoadedOf(d.Obj));
+				Slot s;
+				if (!_slots.TryGetValue(d.Entry.Id, out s)) continue;
+				Color col;
+				string text = CornerCount(d.Entry, out col) ?? "", now = "";
+				foreach (SlotText st in s.Texts) if (st.Go != null && st.Name == "SlotCount") { now = st.Full; break; }
+				if (text != now) RefreshCountText(d.Entry);
 			}
 		}
 
-		/// <summary>Rounds in it now, in the lower-right corner just above the count / size.</summary>
-		private void SetLoadedText(StashEntry e, string text)
+		private class LoadedData
 		{
-			Slot s;
-			if (!_slots.TryGetValue(e.Id, out s)) return;
-			SlotText cur = null;
-			foreach (SlotText st in s.Texts) if (st.Go != null && st.Name == "SlotLoaded") { cur = st; break; }
-			if (string.IsNullOrEmpty(text))
-			{
-				if (cur != null && cur.Full != "") { cur.Full = ""; cur.SetText(""); }
-				return;
-			}
-			if (cur != null)
-			{
-				if (cur.Full == text) return;
-				cur.Full = text;
-				cur.SetText(text);
-				cur.FitPass = 0;
-				cur.FitFrame = Time.frameCount;
-				return;
-			}
-			Vector2 c = FootprintCenter(e.X, e.Y, e.W, e.H);
-			float pad = s.Pad > 0f ? s.Pad : _edge / 2f + Mathf.Max(CardRadius * 0.45f, 0.012f);
-			float line = LabelCharSize * _gu * 64f * TextUnit() * 1.05f; // one line of the count above it
-			s.Texts.Add(MakeSlotText("SlotLoaded", new Vector3(c.x + e.W * _cs / 2f - pad, c.y - e.H * _cs / 2f + pad + line, s.TextZ),
-				LabelCharSize * _gu, TextAnchor.LowerRight, text, s.W - pad * 1.5f, Color.white, true));
+			public string Vault;         // read from these
+			public List<PartState> Parts;
+			public string Text;
+		}
+
+		private static readonly Dictionary<string, LoadedData> _loadedData = new Dictionary<string, LoadedData>(); // by entry
+
+		/// <summary>LoadedOf for an item that is not there (an icon), from its stored data.</summary>
+		private static string LoadedInData(StashEntry e)
+		{
+			if (string.IsNullOrEmpty(e.VaultJson)) return null;
+			LoadedData ld;
+			if (_loadedData.TryGetValue(e.Id, out ld) && ReferenceEquals(ld.Vault, e.VaultJson) && ReferenceEquals(ld.Parts, e.Parts)) return ld.Text;
+			string text = null;
+			try { text = ReadLoaded(e); }
+			catch (Exception ex) { StashBoardPlugin.Detail("The rounds in " + e.DisplayName + " could not be read: " + ex.Message); }
+			_loadedData[e.Id] = new LoadedData { Vault = e.VaultJson, Parts = e.Parts, Text = text };
+			return text;
+		}
+
+		private static string ReadLoaded(StashEntry e)
+		{
+			int box = ItemState.StoredBoxRounds(e.Parts);
+			if (box >= 0) return box.ToString(CultureInfo.InvariantCulture);
+			VaultFile vf = JsonUtility.FromJson<VaultFile>(e.VaultJson);
+			if (vf == null || vf.Objects == null || vf.Objects.Count == 0 || vf.Objects[0].Elements == null || vf.Objects[0].Elements.Count == 0) return null;
+			List<VaultElement> els = vf.Objects[0].Elements;
+			VaultElement root = els[0];
+			int inMag = root.LoadedRoundsInMag != null ? root.LoadedRoundsInMag.Count : 0;
+			int spent = ItemState.StoredSpent(e.Parts);
+			if (root.Type != "firearm") return Mathf.Max(0, inMag - spent).ToString(CultureInfo.InvariantCulture);
+			int ch = Mathf.Max(0, (root.LoadedRoundsInChambers != null ? root.LoadedRoundsInChambers.Count : 0) - spent);
+			FVRObject fo = LookupObject(e.ItemID);
+			int mag = inMag > 0 || (fo != null && fo.TagFirearmFeedOption != null && fo.TagFirearmFeedOption.Contains(FVRObject.OTagFirearmFeedOption.InternalMag)) ? inMag : -1;
+			foreach (VaultElement m in els)
+				if (m != null && m != root && m.Type == "magazine" && m.ObjectAttachedTo == 0) mag = m.LoadedRoundsInMag != null ? m.LoadedRoundsInMag.Count : 0;
+			if (mag < 0) return ch.ToString(CultureInfo.InvariantCulture); // revolver, break-action, ...
+			return (ch > 0 ? ch + "+" : "") + mag;
+		}
+
+		/// <summary>Rounds in it / most it takes: 17/30, a gun 1+17/30.</summary>
+		private static string OutOf(string loaded, int capacity)
+		{
+			return capacity > 0 && loaded.IndexOf('\u221E') < 0 ? loaded + "/" + capacity.ToString(CultureInfo.InvariantCulture) : loaded;
 		}
 
 		/// <summary>Caliber of a gun, magazine, clip, speedloader or cartridge, as the game names it. Null for anything else.</summary>
@@ -8174,7 +8276,7 @@ namespace StashBoard
 					}
 				}
 				if (placed) continue;
-				// Could not show it right now: keep it as data (shown again with the page)
+				// Could not show it right now: keep it as data, and load it
 				StashEntry e = new StashEntry
 				{
 					Id = Guid.NewGuid().ToString("N"), X = f.X, Y = f.Y, W = f.W, H = f.H, LocalRot = f.LocalRot,
@@ -8183,8 +8285,8 @@ namespace StashBoard
 				};
 				r.Page.Entries.Add(e);
 				SaveSoon();
-				StashBoardPlugin.Log.LogWarning("The rest of a stack (" + r.Rounds.Count + " rounds) was kept as data; it shows the next time the page is shown.");
-				if (r.Page == Page) { HidePage(); ShowPage(_pageIndex); }
+				StashBoardPlugin.Log.LogWarning("The rest of a stack (" + r.Rounds.Count + " rounds) was kept as data; it is loaded from there.");
+				if (r.Page == _pageRef) _syncDue = true; // has no card yet: loaded (SyncShared)
 			}
 		}
 
@@ -8376,10 +8478,11 @@ namespace StashBoard
 
 		private void TryPlace(FVRPhysicalObject o, HandState hs)
 		{
-			if (_viewOnly || IsShownAnywhere(o)) return;
+			if (IsShownAnywhere(o)) return;
 			if (_loading) return;
 			if (CheckStorable(o) != null) return;
 			if (!IsFree(hs.X, hs.Y, hs.W, hs.H)) return;
+			if (_ammoSlot && SlotRefuses(o) != null) return;
 			if (o.transform.parent != null) return;
 
 			// A palmed stack bigger than a slot takes (e.g. 4 grenades where 1 fits): the rest falls out in front of the slot
@@ -8434,7 +8537,13 @@ namespace StashBoard
 				StashBoardPlugin.Detail("Stored " + e.DisplayName + ": " + ids.Count + " part(s)" + (vf.Objects.Count > 1 ? ", " + (vf.Objects.Count - 1) + " item(s) inside" : "")
 					+ " (" + string.Join(", ", ids.ToArray()) + ").");
 			}
-			if (StashBoardPlugin.Store.WriteFailed)
+			if (_ammoSlot && Ammo.WriteFailed)
+			{
+				Ammo.Save();
+				Flash(L("ammo.json could not be saved (see the log), so it was not put in.", "ammo.json を保存できなかったため、スロットに入れていません（ログを参照）。"));
+				return;
+			}
+			if (!_ammoSlot && StashBoardPlugin.Store.WriteFailed)
 			{
 				// The stash file could not be written last time: leave the item in the world, and try writing again.
 				StashBoardPlugin.Store.Save();
@@ -8442,6 +8551,7 @@ namespace StashBoard
 				return;
 			}
 			Page.Entries.Add(e);
+			_opened.Add(e.Id); // just stored: real until the game ends
 			SaveSoon();
 			// a palmed stack of more than 5: the card shows 5, the data keeps all
 			FVRFireArmRound heldStack = o as FVRFireArmRound;
@@ -8493,12 +8603,6 @@ namespace StashBoard
 				_tooltipEntry = pointed;
 				_tooltipLocal = hit ? hitLocal : _tooltipLocal;
 				_tooltipFrame = Time.frameCount;
-				if (_viewOnly)
-				{
-					// open on another board: trigger / grip moves the page here
-					if (hand.Input.GripDown || hand.Input.TriggerDown) TakeOver(pointed, hand);
-					return true;
-				}
 				if (_trashMode && hand.Input.TriggerDown)
 				{
 					DeleteEntry(pointed);
@@ -8510,9 +8614,8 @@ namespace StashBoard
 					_retrieveHand = hand;
 					_retrieveEntry = pointed;
 				}
-				// A large item shown as an icon: load it now (trigger or grip; with the grip still held it comes into the hand)
-				else if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(pointed.Id) && !_onDemand.Contains(pointed.Id))
-					StartCoroutine(LoadOnDemand(pointed, hand));
+				// An icon: load the item now, or bring it from the other board (trigger or grip; with the grip it comes into the hand)
+				else if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(pointed.Id)) PressIcon(pointed, hand);
 			}
 
 			if (_dragHand >= 0 || b == null || !Usable(b)) return on;
@@ -8522,6 +8625,8 @@ namespace StashBoard
 			{
 				if (hand.Input.GripDown && hi >= 0) StartDrag(hi, hand, true, hitWorld, b);
 			}
+			else if (b.OnGrip != null && hand.Input.GripDown) Grip(b, hand);
+			else if (b.OnTake != null && hand.Input.GripDown && TakePointed(hand)) Take(b, hand, false);
 			else if (hand.Input.TriggerDown)
 			{
 				Press(b, hand);
@@ -8537,6 +8642,33 @@ namespace StashBoard
 			if (_dropdownOpen && b.Layer == 0 && b != (_ddAnchor ?? _groupButton)) CloseDropdown();
 			try { b.OnPress(); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Button " + b.Name + " failed: " + ex); }
+		}
+
+		/// <summary>Grip on a button that stands for an item (once per frame, as Press), with an empty hand.</summary>
+		private void Grip(BoardButton b, FVRViveHand hand)
+		{
+			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
+			b.LastPressFrame = Time.frameCount;
+			try { b.OnGrip(hand); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Grip on " + b.Name + " failed: " + ex); }
+		}
+
+		/// <summary>
+		/// A kind of round in the AMMO list can be taken by pointing: as items, only with the grab laser's button held (POINTER =
+		/// ALWAYS: any time). The pointer itself always works there (trigger chooses the kind).
+		/// </summary>
+		private static bool TakePointed(FVRViveHand hand)
+		{
+			return PointerAlways || GrabLaserHeld(hand);
+		}
+
+		/// <summary>Grip (a handful) or B / Y (one) on a kind of round in the AMMO list, with an empty hand.</summary>
+		private void Take(BoardButton b, FVRViveHand hand, bool one)
+		{
+			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
+			b.LastPressFrame = Time.frameCount;
+			try { b.OnTake(hand, one); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Taking rounds failed: " + ex); }
 		}
 
 		private static FVRHapticBuzzProfile _hapLight, _hapItem, _hapGrab;
@@ -8713,7 +8845,7 @@ namespace StashBoard
 			string sys = Perf.SystemText();
 			StashBoardPlugin.Log.LogInfo("Perf (" + span + "): StashBoard " + Mathf.Max(0f, _frameMsAvg).ToString("0.00", CultureInfo.InvariantCulture) + " ms/frame (max "
 				+ _frameMsPeak.ToString("0.00", CultureInfo.InvariantCulture) + " ms); game frames max " + _gameMsPeak.ToString("0", CultureInfo.InvariantCulture)
-				+ " ms, " + _gameSlow + " over 50 ms; " + Perf.SaveText()
+				+ " ms, " + _gameSlow + " over 50 ms; " + Perf.SaveText() + (StashBoardPlugin.Store.CheckText().Length > 0 ? " [" + StashBoardPlugin.Store.CheckText() + "]" : "")
 				+ (StashBoardPlugin.Store.LastWriteMs >= 0f ? " (file written in the background, last " + StashBoardPlugin.Store.LastWriteMs.ToString("0", CultureInfo.InvariantCulture) + " ms)" : "")
 				+ "; StashBoard loads " + Budget.Text() + "; game memory " + Perf.MB(Perf.ProcessBytes())
 				+ " (Unity " + Perf.MB(Perf.UnityBytes()) + ", scripts " + Perf.MB(Perf.ScriptBytes()) + ")" + (sys.Length > 0 ? "; " + sys : "")
@@ -8850,19 +8982,21 @@ namespace StashBoard
 					if (o != null && !o.IsHeld && !o.IsAltHeld && o.QuickbeltSlot == null && _modal == ModalKind.None && hs.GhostFor == o)
 					{
 						if (hs.OverBin) TrashObject(o);
+						else if (hs.OverAmmo) DropAtAmmo(o as FVRFireArmRound);
 						else if (hs.MergeTarget != null) MergeInto(o, hs.MergeTarget);
 						else if (hs.Visible && hs.Valid) TryPlace(o, hs);
 					}
 					hs.OverBin = false;
+					hs.OverAmmo = false;
 					hs.MergeTarget = null;
 				}
 				hs.LastHeld = cur;
 
 				UpdateGhost(hs, hand, cur);
-				if ((hs.Visible || hs.OverBin) && hs.HeadTitle != null) placing = hs;
+				if ((hs.Visible || hs.OverBin || hs.OverAmmo) && hs.HeadTitle != null) placing = hs;
 				{
 					// a light buzz when where it would go changes (other cells, the bin, a stack); not for turning in place
-					int kind = cur == null ? -1 : hs.OverBin ? 1 : hs.MergeTarget != null ? 2 : hs.Visible ? 0 : -1;
+					int kind = cur == null ? -1 : hs.OverBin ? 1 : hs.OverAmmo ? 3 : hs.MergeTarget != null ? 2 : hs.Visible ? 0 : -1;
 					bool changed = kind != hs.PlaceKind
 						|| (kind == 0 && (hs.X != hs.PlaceX || hs.Y != hs.PlaceY || hs.W != hs.PlaceW || hs.H != hs.PlaceH))
 						|| (kind == 2 && hs.MergeTarget != hs.PlaceStack);
@@ -8884,6 +9018,9 @@ namespace StashBoard
 				if (_closing) return; // CLOSE was pressed
 			}
 			UpdateMini();
+			UpdateDeleted();
+			UpdateAmmo();
+			if (_ammoSetButton != null) _ammoSetButton.Lit = _hands[0].OverAmmo || _hands[1].OverAmmo; // rounds held there go into this set
 
 			foreach (BoardButton b in _buttons)
 			{
@@ -8924,24 +9061,26 @@ namespace StashBoard
 			{
 				string info = null;
 				if (_flashText != null && Time.unscaledTime < _flashUntil) info = _flashText;
+				bool message = info != null;
 				if (info == null)
 				{
-					int key = (_loading ? 1 : 0) + (_waitingMods ? 3 : 0) + (_viewOnly ? 7 : 0) + (Ja ? 13 : 0) + Page.Entries.Count * 5 + _errorEntries.Count * 100003 + _lossyEntries.Count * 7919 + _modMissing.Count * 31 + _iconEntries.Count * 211;
+					int key = (_loading ? 1 : 0) + (_waitingMods ? 3 : 0) + (Ja ? 13 : 0) + Page.Entries.Count * 5 + _errorEntries.Count * 100003 + _lossyEntries.Count * 7919 + _modMissing.Count * 31 + _iconEntries.Count * 211 + _away.Count * 1000003;
 					if (key != _infoKey || _infoIdle == null)
 					{
 						_infoKey = key;
 						_infoIdle = _waitingMods ? L("Waiting for the mods to finish loading...", "mod の読み込みが終わるのを待っています...")
 							: _loading ? L("Loading page...", "ページを読み込み中...") : L(Page.Entries.Count + " item(s) on this page", "このページのアイテム " + Page.Entries.Count + " 個");
-						if (_viewOnly) _infoIdle = L("Open on another board: trigger / grip an item to use this page here", "別のボードで開いています。アイテムにトリガーかグリップで、このボードで使います");
 						if (_errorEntries.Count > 0) _infoIdle += L(", " + _errorEntries.Count + " could not load (orange)", "、読み込めない物 " + _errorEntries.Count + " 個（オレンジ）");
 						int lossy = _lossyEntries.Count - _modMissing.Count;
 						if (_modMissing.Count > 0) _infoIdle += L(", " + _modMissing.Count + " not loaded: mod missing (yellow)", "、mod がなく読み込んでいない物 " + _modMissing.Count + " 個（黄）");
 						if (lossy > 0) _infoIdle += L(", " + lossy + " with missing parts (yellow)", "、部品が欠けている物 " + lossy + " 個（黄）");
-						if (_iconEntries.Count > 0 && !_viewOnly) _infoIdle += L(", " + _iconEntries.Count + " shown as icons (trigger / grip to load)", "、アイコン表示 " + _iconEntries.Count + " 個（トリガー / グリップで読み込み）");
+						int icons = _iconEntries.Count - _away.Count;
+						if (icons > 0) _infoIdle += L(", " + icons + " shown as icons (trigger / grip to load)", "、アイコン表示 " + icons + " 個（トリガー / グリップで読み込み）");
+						if (_away.Count > 0) _infoIdle += L(", " + _away.Count + " on another board (trigger / grip to bring here)", "、別のボードにある物 " + _away.Count + " 個（トリガー / グリップでこちらへ）");
 					}
 					info = _infoIdle;
 				}
-				if (_infoText.text != info) _infoText.text = info;
+				FitHeadLine(info, message);
 			}
 		}
 
@@ -8971,6 +9110,14 @@ namespace StashBoard
 				sub = _miniBoard._pubSub;
 				titleColor = _miniBoard._pubTitleColor;
 				subColor = _miniBoard._pubSubColor;
+			}
+			else if (PointingAtDeleted())
+			{
+				DeletedTexts();
+				title = _delTitle;
+				sub = _delSub;
+				if (_trashMode) titleColor = new Color(1f, 0.45f, 0.38f, 1f);
+				else if (_delMissing) subColor = MissingColor;
 			}
 			else if (_trashMode)
 			{
@@ -9010,11 +9157,16 @@ namespace StashBoard
 				List<string> miss;
 				if (_modMissing.Contains(e.Id) && _missingParts.TryGetValue(e.Id, out miss))
 				{
-					sub = MissingText(e.Id, miss);
-					subColor = new Color(1f, 0.82f, 0.35f, 1f);
+					sub = (IsMini && _miniParent != null ? _miniParent : this).MissingText(e.Id, miss);
+					subColor = MissingColor;
 				}
 				long hb;
-				if (_iconEntries.Contains(e.Id) && _heavyBytes.TryGetValue(e.Id, out hb))
+				if (_away.Contains(e.Id))
+				{
+					sub = L("On another board.  Trigger: bring it here.  Grip: into your hand.", "別のボードにあります。トリガーでこのボードへ、グリップで手に取ります。");
+					subColor = new Color(0.75f, 0.85f, 1f, 1f);
+				}
+				else if (_iconEntries.Contains(e.Id) && _heavyBytes.TryGetValue(e.Id, out hb))
 				{
 					bool whole = _heavyWhole.Contains(e.Id), ja = Ja;
 					if ((object)_iconSubFor != (object)e.Id || _iconSubBytes != hb || _iconSubWhole != whole || _iconSubJa != ja || _iconSub == null)
@@ -9090,8 +9242,49 @@ namespace StashBoard
 			}
 			if (_headTitle.text != title) _headTitle.text = title;
 			if (_headTitle.color != titleColor) _headTitle.color = titleColor;
-			if (_headSub.text != sub) _headSub.text = sub;
+			_headSubFull = sub;
 			if (_headSub.color != subColor) _headSub.color = subColor;
+		}
+
+		private static readonly Color MissingColor = new Color(1f, 0.82f, 0.35f, 1f);
+		private string _headSubFull = "";
+		private string _lineSub, _lineInfo, _lineSubFit, _lineInfoFit; // the lower line as last fitted
+		private int _lineKey;
+
+		/// <summary>
+		/// The top display's lower line: left what is pointed at, right a message or what is on the page. Where both do not fit, a
+		/// message stays whole and the left text gives way, else the left text stays whole (before, they were drawn over each other).
+		/// </summary>
+		private void FitHeadLine(string info, bool message)
+		{
+			string sub = IsMini ? "" : _headSubFull;
+			float unit = TextUnit();
+			int key = (Mathf.RoundToInt(_headTextW * 2000f) * 7919 + Mathf.RoundToInt(unit * 100000f)) * 2 + (message ? 1 : 0);
+			if (key != _lineKey || sub != _lineSub || info != _lineInfo)
+			{
+				_lineKey = key;
+				_lineSub = sub;
+				_lineInfo = info;
+				_lineSubFit = sub;
+				_lineInfoFit = info;
+				float ws = LineWidth(_headSub, sub, unit), wi = LineWidth(_infoText, info, unit), gap = 0.03f * _ui;
+				if (ws > 0f && wi > 0f ? ws + gap + wi > _headTextW : ws + wi > _headTextW)
+				{
+					float rest = _headTextW - Mathf.Min(message ? wi : ws, _headTextW) - gap;
+					bool room = rest > 0.12f * _headTextW; // else the other one is not shown at all
+					_lineSubFit = message ? (room ? FitTextToWidth(_headSub, sub, rest, unit) : "") : FitTextToWidth(_headSub, sub, _headTextW, unit);
+					_lineInfoFit = !message ? (room ? FitTextToWidth(_infoText, info, rest, unit) : "") : FitTextToWidth(_infoText, info, _headTextW, unit);
+				}
+			}
+			if (!IsMini && _headSub != null && _headSub.text != _lineSubFit) _headSub.text = _lineSubFit;
+			if (_infoText.text != _lineInfoFit) _infoText.text = _lineInfoFit;
+		}
+
+		private static float LineWidth(TextMesh tm, string text, float unit)
+		{
+			if (tm == null || string.IsNullOrEmpty(text)) return 0f;
+			float w = InkWidth(tm, text);
+			return w >= 0f ? w * tm.characterSize * unit : text.Length * 5f * tm.characterSize;
 		}
 
 		// ---------- top display, right column: how the page came, preload progress ----------
@@ -9188,22 +9381,16 @@ namespace StashBoard
 
 		private readonly Dictionary<string, string> _missingText = new Dictionary<string, string>();
 
-		/// <summary>"Missing mods: A, B, C (+2 more)" for the top display: as many as fit left of the info text on that line.</summary>
+		/// <summary>"Missing mods: A, B, C (+2 more)" for the top display: as many as fit on its lower line (FitHeadLine).</summary>
 		private string MissingText(string entryId, List<string> miss)
 		{
 			float unit = TextUnit();
-			float avail = _headTextW;
-			if (_infoText != null && !string.IsNullOrEmpty(_infoText.text))
-			{
-				float iw = InkWidth(_infoText, _infoText.text);
-				if (iw > 0f) avail -= iw * _infoText.characterSize * unit + 0.03f * _ui;
-			}
-			avail = Mathf.Max(0.05f * _ui, avail);
+			float avail = Mathf.Max(0.05f * _ui, _headTextW);
 			string key = entryId + "|" + Mathf.RoundToInt(avail * 1000f) + "|" + Mathf.RoundToInt(unit * 10000f) + (Ja ? "|ja" : "");
 			string t;
 			if (_missingText.TryGetValue(key, out t)) return t;
 			if (_missingText.Count > 300) _missingText.Clear();
-			List<string> mods = MissingMods(miss);
+			List<string> mods = MissingMods(miss, Ja);
 			t = L(mods.Count == 1 ? "Missing mod: " : "Missing mods: ", "足りない mod：");
 			float k = _headSub.characterSize * unit;
 			int shown = 0;
@@ -9223,8 +9410,20 @@ namespace StashBoard
 			return t;
 		}
 
+		/// <summary>For a nameplate: the missing mods, one on each line.</summary>
+		private static string MissingLines(List<string> parts)
+		{
+			const int max = 8;
+			List<string> mods = MissingMods(parts, Ja);
+			System.Text.StringBuilder sb = new System.Text.StringBuilder();
+			sb.Append('\n').Append(mods.Count == 1 ? L("Missing mod:", "足りない mod：") : L("Missing mods:", "足りない mod："));
+			for (int i = 0; i < mods.Count && i < max; i++) sb.Append("\n   ").Append(mods[i]);
+			if (mods.Count > max) sb.Append("\n   ").Append(L("+" + (mods.Count - max) + " more", "ほか " + (mods.Count - max) + " 個"));
+			return sb.ToString();
+		}
+
 		/// <summary>The mods missing parts come from (learned where they were installed); unknown ones by part name.</summary>
-		private static List<string> MissingMods(List<string> parts)
+		private static List<string> MissingMods(List<string> parts, bool ja = false)
 		{
 			List<string> mods = new List<string>();
 			int unknown = 0;
@@ -9238,10 +9437,10 @@ namespace StashBoard
 				if (m == null) { unknown++; if (firstUnknown == null) firstUnknown = id; continue; }
 				if (!mods.Contains(m)) mods.Add(m);
 			}
-			if (unknown == 1) mods.Add("? (part " + firstUnknown + ")");
-			else if (unknown > 1) mods.Add("? (" + unknown + " parts, e.g. " + firstUnknown + ")");
-			if (modular == 1) mods.Add("modular part " + firstModular);
-			else if (modular > 1) mods.Add(modular + " modular parts (e.g. " + firstModular + ")");
+			if (unknown == 1) mods.Add(ja ? "不明（部品 " + firstUnknown + "）" : "? (part " + firstUnknown + ")");
+			else if (unknown > 1) mods.Add(ja ? "不明（部品 " + unknown + " 個、例：" + firstUnknown + "）" : "? (" + unknown + " parts, e.g. " + firstUnknown + ")");
+			if (modular == 1) mods.Add(ja ? "Modular Workshop の部品 " + firstModular : "modular part " + firstModular);
+			else if (modular > 1) mods.Add(ja ? "Modular Workshop の部品 " + modular + " 個（例：" + firstModular + "）" : modular + " modular parts (e.g. " + firstModular + ")");
 			return mods;
 		}
 
@@ -9250,14 +9449,13 @@ namespace StashBoard
 		/// <summary>Save after this many seconds (an earlier pending save is kept). why: for the log, filled in by the compiler.</summary>
 		private void MarkDirty(float delay = 1f, [System.Runtime.CompilerServices.CallerMemberName] string why = "")
 		{
-			_dataRev++;
 			float at = Time.unscaledTime + delay;
 			if (_saveAt < 0f || at < _saveAt) _saveAt = at;
 			if (_dirtyWhy.IndexOf(why, StringComparison.Ordinal) < 0 && _dirtyWhy.Length < 60) _dirtyWhy += (_dirtyWhy.Length > 0 ? "+" : "") + why;
 		}
 
-		// Making the stash into text takes a while for a big stash (about 10 - 20 ms), so actions close together share one save:
-		// it is made this long after the first of them. Closing the board, a scene change and quitting save at once (OnDestroy,
+		// Actions close together share one save: it is made this long after the first of them (only the pages that changed are
+		// made into text again, see StashText, but the whole file is written). Closing the board, a scene change and quitting save at once (OnDestroy,
 		// OnApplicationQuit).
 		private const float SaveDelay = 1f;
 
@@ -9267,14 +9465,20 @@ namespace StashBoard
 			MarkDirty(SaveDelay, why);
 		}
 
-		/// <summary>Writes a pending save now.</summary>
-		private void FlushSave()
+		/// <summary>Writes a pending save now (check: compared with the whole stash, see StashStore.Save).</summary>
+		private void FlushSave(bool check = false)
 		{
 			if (_saveAt < 0f) return;
 			_saveAt = -1f;
+			if (_ammoSlot)
+			{
+				_dirtyWhy = "";
+				Ammo.Save(); // its page is in ammo.json
+				return;
+			}
 			Perf.SaveReason(_dirtyWhy);
 			_dirtyWhy = "";
-			StashBoardPlugin.Store.Save();
+			StashBoardPlugin.Store.Save(check);
 		}
 
 		private static FVRPhysicalObject ResolveHeld(FVRViveHand hand)
@@ -9368,7 +9572,13 @@ namespace StashBoard
 				{
 					target = FindTarget(new Vector3(hitLocal.x, hitLocal.y, _modal != ModalKind.None ? -0.24f : -0.002f), 0.004f * _ui, false);
 					bool onGrid = _modal == ModalKind.None && Mathf.Abs(hitLocal.x) <= _bw / 2f && Mathf.Abs(hitLocal.y) <= _bh / 2f;
-					if (target == null && onGrid && ((!PointerAlways && !GrabLaserHeld(hand)) || HandAtGrid(hand))) HideLaser(hs);
+					bool onItem = target != null && target.OnGrip != null; // the DELETED list: as on the grid
+					if (onItem && ((!PointerAlways && !GrabLaserHeld(hand)) || HandAtGrid(hand)))
+					{
+						target = null;
+						HideLaser(hs);
+					}
+					else if (target == null && onGrid && ((!PointerAlways && !GrabLaserHeld(hand)) || HandAtGrid(hand))) HideLaser(hs);
 					else
 					{
 						ShowLaser(hs, hand.Input.OneEuroPointingPos, hitWorld, target != null);
@@ -9380,9 +9590,9 @@ namespace StashBoard
 							_tooltipEntry = e;
 							_tooltipLocal = hitLocal;
 							_tooltipFrame = Time.frameCount;
-							if (_viewOnly && (hand.Input.TriggerDown || hand.Input.GripDown)) { TakeOver(e, hand); return; }
 							if (_trashMode && hand.Input.TriggerDown) { DeleteEntry(e); return; }
 							if (hand.Input.GripDown && _displayed.ContainsKey(e.Id)) { _retrieveHand = hand; _retrieveEntry = e; return; }
+							if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(e.Id)) { PressIcon(e, hand); return; }
 						}
 					}
 				}
@@ -9398,6 +9608,9 @@ namespace StashBoard
 			{
 				if (hand.Input.GripDown) StartDrag(i, hand, remote, hitWorld, target);
 			}
+			else if (target.OnGrip != null && hand.Input.GripDown) Grip(target, hand);
+			else if (target.OnTake != null && hand.Input.GripDown && (!remote || TakePointed(hand))) Take(target, hand, false);
+			else if (target.OnTake != null && !remote && OneRoundPress(hand)) Take(target, hand, true); // pointing, the button is the grab laser's
 			else if (hand.Input.TriggerDown)
 			{
 				Press(target, hand);
@@ -9611,6 +9824,7 @@ namespace StashBoard
 		private string UpdateGhost(HandState hs, FVRViveHand hand, FVRPhysicalObject o)
 		{
 			hs.OverBin = false;
+			hs.OverAmmo = false;
 			hs.MergeTarget = null;
 			if (o == null || IsShownAnywhere(o))
 			{
@@ -9635,6 +9849,29 @@ namespace StashBoard
 				hs.OverBin = true;
 				hs.HeadTitle = heldName;
 				return null;
+			}
+
+			// Rounds in front of the AMMO tab: let go = into its set
+			FVRFireArmRound live = o as FVRFireArmRound;
+			if (live != null && live.IsSpent) live = null;
+			if (live != null && HandAtAmmo(lp))
+			{
+				HideGhost(hs);
+				if (hs.GhostFor != o) { DestroyGhost(hs); hs.GhostFor = o; }
+				hs.OverAmmo = true;
+				hs.HeadTitle = "STORE ROUNDS";
+				hs.HeadSub = AmmoDropText(RoundsGoTo());
+				return null;
+			}
+
+			if (IsMini)
+			{
+				Vector3 pp = _miniParent.transform.InverseTransformPoint(HandPoint(hand));
+				if (_miniParent.HandAtBin(pp) || (live != null && _miniParent.HandAtAmmo(pp)))
+				{
+					HideGhost(hs); // the bin or the AMMO tab it is next to comes first
+					return null;
+				}
 			}
 
 			// The item counts as over the grid when any part of it is at the board's face (a muzzle pushed in works);
@@ -9685,7 +9922,7 @@ namespace StashBoard
 			{
 				StashEntry te = EntryAt(itemMid);
 				Displayed td;
-				if (te != null && _displayed.TryGetValue(te.Id, out td))
+				if (te != null && ShownHereOrThere(te, out td))
 				{
 					FVRFireArmRound tr = td.Obj as FVRFireArmRound;
 					if (tr != null && CanMergeInto(te, tr, heldRound, out mergeWhy))
@@ -9729,6 +9966,7 @@ namespace StashBoard
 				bool vertical = Mathf.Abs(fwd.y) > Mathf.Abs(fwd.x);
 				w = vertical ? hs.BaseH : hs.BaseW;
 				h = vertical ? hs.BaseW : hs.BaseH;
+				if (_ammoSlot) w = h = 1;
 			}
 
 			float col = (itemMid.x + _bw / 2f) / _cs;
@@ -9738,10 +9976,10 @@ namespace StashBoard
 
 			string reason = hs.StorableReason;
 			if (reason == null && mergeWhy != null) reason = mergeWhy;
+			if (reason == null && _ammoSlot) reason = SlotRefuses(o);
 			if (reason == null && (w > _cols || h > _rows)) reason = L("Too big for this direction", "この向きでは大きすぎます");
-			if (reason == null && _viewOnly) reason = L("Open on another board (trigger an item to use the page here)", "別のボードで開いています（アイテムにトリガーでこのボードで使えます）");
 			if (reason == null && _loading) reason = L("Page is loading...", "ページを読み込み中です...");
-			if (reason == null && !IsFree(x, y, w, h)) reason = L("No space here", "ここには空きがありません");
+			if (reason == null && !IsFree(x, y, w, h)) reason = _ammoSlot ? L("Take out what is in it first", "先に中の物を取り出してください") : L("No space here", "ここには空きがありません");
 
 			hs.Visible = true;
 			hs.Valid = reason == null;
@@ -9789,7 +10027,7 @@ namespace StashBoard
 				|| hs.SubCnt != stackCnt || hs.SubMx != stackMax || hs.HeadSub == null)
 			{
 				hs.SubW = w; hs.SubH = h; hs.SubSrc = hs.SizeSource; hs.SubReason = reason; hs.SubCnt = stackCnt; hs.SubMx = stackMax;
-				hs.HeadSub = w + " x " + h + "   " + hs.SizeSource + (reason != null ? "   - " + reason : "");
+				hs.HeadSub = _ammoSlot ? reason ?? L("Let go: into the AMMO slot", "離すと、AMMO のスロットに入ります") : w + " x " + h + "   " + hs.SizeSource + (reason != null ? "   - " + reason : "");
 				if (stackCnt > stackMax) hs.HeadSub += "   " + L("(" + stackMax + " fit, " + (stackCnt - stackMax) + " fall out)", "（" + stackMax + " 発入り、" + (stackCnt - stackMax) + " 発あふれます）");
 			}
 			return reason;
@@ -9824,7 +10062,9 @@ namespace StashBoard
 		{
 			Displayed td;
 			FVRFireArmRound held = o as FVRFireArmRound;
-			if (held == null || !Page.Entries.Contains(t) || !_displayed.TryGetValue(t.Id, out td)) return;
+			if (held == null || !Page.Entries.Contains(t)) return;
+			if (_away.Contains(t.Id)) BringHere(t); // the stack is on another board
+			if (!_displayed.TryGetValue(t.Id, out td)) return;
 			FVRFireArmRound tr = td.Obj as FVRFireArmRound;
 			string why;
 			if (tr == null || !CanMergeInto(t, tr, held, out why)) return;
@@ -9866,10 +10106,9 @@ namespace StashBoard
 		/// <summary>Called by the round patch when a round is let go: keep a palmed stack together if it goes onto the board.</summary>
 		public bool KeepStackOnRelease(FVRFireArmRound r)
 		{
-			if (_closing || _viewOnly) return false;
 			if (_closing || _modal != ModalKind.None || r == null) return false;
 			foreach (HandState hs in _hands)
-				if (hs.GhostFor == r && (hs.OverBin || hs.MergeTarget != null || (hs.Visible && hs.Valid))) return true;
+				if (hs.GhostFor == r && (hs.OverBin || hs.OverAmmo || hs.MergeTarget != null || (hs.Visible && hs.Valid))) return true;
 			return false;
 		}
 
@@ -9906,9 +10145,10 @@ namespace StashBoard
 			StashEntry under = EntryAtCell(cx, cy);
 			if (under == null) return true;
 			Displayed d;
-			if (!_displayed.TryGetValue(under.Id, out d)) return false;
+			if (!ShownHereOrThere(under, out d)) return false;
 			FVRFireArmRound r = d.Obj as FVRFireArmRound;
 			if (r == null || r.RoundType != type || r.IsSpent || (Group.AmmoMode == 0 && !r.isPalmable) || SlotFree(under, r) <= 0) return false;
+			if (!_displayed.ContainsKey(under.Id) && !BringHere(under)) return false; // from another board
 			target = r;
 			return true;
 		}
@@ -9947,50 +10187,70 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// Magazine patch: B / Y over the grid moves the top round into the slot under the hand (a stack of the same rounds,
-		/// or a new stack in an empty cell). Full stack / other item there: false, so the game ejects the round as usual (it falls).
+		/// Magazine / clip / speedloader patch: B / Y over the grid moves the top round into the slot under the hand (a stack of the
+		/// same rounds, or a new stack in an empty cell); full stack / other item there: false, so the game ejects the round as usual
+		/// (it falls). In front of the AMMO tab it goes into the tab's set; without room there it stays in. M134 boxes give no rounds.
 		/// </summary>
-		public bool TryUnloadRound(FVRFireArmMagazine mag, FVRViveHand hand)
+		public bool TryUnloadRound(FVRPhysicalObject mag, FVRViveHand hand)
 		{
-			if (_closing || _viewOnly) return false;
-			if (_closing || _modal != ModalKind.None || mag == null || hand == null) return false;
+			if (_closing || _ammoSlot || _modal != ModalKind.None || mag == null || hand == null) return false;
 			if (!OneRoundPress(hand) || hand.CurrentInteractable != mag) return false;
-			if (mag.IsInfinite || !mag.HasARound() || mag.LoadedRounds == null || mag.m_numRounds < 1) return false;
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
-			if (!OverGrid(lp)) return false;
+			bool ammo = HandAtAmmo(lp);
+			if (!ammo && !OverGrid(lp)) return false;
+			FireArmRoundType type;
+			FireArmRoundClass cls;
+			FVRObject fo;
+			if (mag is MinigunBox) return true; // nothing happens (the game's own eject fails on it)
+			if (!CanBeEmptied(mag) || !TopRound(mag, out type, out cls, out fo)) return false;
+			if (ammo)
+			{
+				if (StoreOne(fo, cls)) RemoveTop(mag);
+				return true;
+			}
 			if (_loading) { Flash(L("Page is loading...", "ページを読み込み中です...")); return true; }
-			FVRLoadedRound lr = mag.LoadedRounds[mag.m_numRounds - 1];
-			if (lr == null) return false;
-			FireArmRoundClass cls = lr.LR_Class;
-			FVRObject fo = lr.LR_ObjectWrapper;
-			if (fo == null) fo = AM.GetRoundSelfPrefab(mag.RoundType, cls);
-			if (fo == null) return false;
 			FVRFireArmRound target;
 			int cx, cy;
-			if (!RoundSlot(lp, mag.RoundType, out target, out cx, out cy)) return false;
+			if (!RoundSlot(lp, type, out target, out cx, out cy)) return false;
 			if (target != null)
 			{
-				mag.RemoveRound();
+				RemoveTop(mag);
 				AddToStack(target, cls, fo);
 				return true;
 			}
 			FVRFireArmRound round = ItemState.SpawnLoose(fo, HandPoint(hand) - transform.forward * 0.05f, transform.rotation);
 			if (round == null) return false;
 			if (!StoreRoundAt(round, cx, cy)) { Destroy(round.gameObject); return false; }
-			mag.RemoveRound();
+			RemoveTop(mag);
 			return true;
 		}
 
 		/// <summary>
 		/// Round patch: B / Y with rounds in the hand over the grid puts one round into the slot under the hand
-		/// (the last one too). 0 = not handled (the game's own action runs), 1 = handled, 2 = handled and the round left the hand.
+		/// (the last one too), in front of the AMMO tab into its set. 0 = not handled (the game's own action runs), 1 = handled, 2 = handled and the round left the hand.
 		/// </summary>
 		public int TryInsertHeldRound(FVRFireArmRound held, FVRViveHand hand)
 		{
-			if (_closing || _viewOnly) return 0;
-			if (_closing || _modal != ModalKind.None || held == null || hand == null) return 0;
+			if (_closing || _ammoSlot || _modal != ModalKind.None || held == null || hand == null) return 0;
 			if (!OneRoundPress(hand) || hand.CurrentInteractable != held) return 0;
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
+			bool ammo = !held.IsSpent && HandAtAmmo(lp);
+			if (ammo && held.ProxyRounds != null && held.ProxyRounds.Count > 0)
+			{
+				FVRFireArmRound.ProxyRound p = held.ProxyRounds[held.ProxyRounds.Count - 1];
+				FireArmRoundClass c;
+				FVRObject f;
+				if (p != null && StoreOne(p.ObjectWrapper, p.Class)) ItemState.TakeProxy(held, out c, out f);
+				return 1;
+			}
+			if (ammo)
+			{
+				if (!StoreOne(held.ObjectWrapper, held.RoundClass)) return 1; // it stays in the hand
+				ForgetHeld(hand);
+				held.ForceBreakInteraction();
+				Destroy(held.gameObject);
+				return 2;
+			}
 			if (!OverGrid(lp)) return 0;
 			if (_loading) { Flash(L("Page is loading...", "ページを読み込み中です...")); return 1; }
 			if (held.IsSpent) return 0;
@@ -10015,16 +10275,7 @@ namespace StashBoard
 				ItemState.TakeProxy(held, out cls, out fo);
 				return 1;
 			}
-			// The last round: it leaves the hand itself. Forget it for this hand, so letting go does not place it a second time.
-			int hi = HandIndex(hand);
-			if (hi >= 0)
-			{
-				HandState hs = _hands[hi];
-				hs.LastHeld = null;
-				hs.GhostFor = null;
-				hs.MergeTarget = null;
-				hs.OverBin = false;
-			}
+			ForgetHeld(hand); // the last round: it leaves the hand itself
 			if (target != null)
 			{
 				FireArmRoundClass cls = held.RoundClass;
@@ -10037,6 +10288,19 @@ namespace StashBoard
 			held.ForceBreakInteraction();
 			StoreRoundAt(held, cx, cy); // if it cannot be stored it simply drops, like letting go
 			return 2;
+		}
+
+		/// <summary>What this hand holds leaves it now: letting go must not place it a second time.</summary>
+		private void ForgetHeld(FVRViveHand hand)
+		{
+			int hi = HandIndex(hand);
+			if (hi < 0) return;
+			HandState hs = _hands[hi];
+			hs.LastHeld = null;
+			hs.GhostFor = null;
+			hs.MergeTarget = null;
+			hs.OverBin = false;
+			hs.OverAmmo = false;
 		}
 
 		/// <summary>A held item at lp (board local) is over the grid: up to 10 cm around it, 35 cm in front (real distances).</summary>

@@ -2,6 +2,41 @@
 
 Newest first. Dates are the Thunderstore upload dates (JST).
 
+## 1.3.0 - 2026-12-03
+
+### Added
+
+- **AMMO** (new tab on the side panel): shows all loose rounds of a set, by caliber and kind, with how many there are.
+  - **Take rounds:** hold **B / Y**, point at a kind and grip to take a handful. With your hand at its name, grip takes a handful and **B / Y** takes one round.
+  - **Fill a magazine:** put it into the slot, choose a kind with the trigger, then press **FULL**, **+1** or **+5**. Clips, speedloaders, belt boxes and M134 ammo boxes work too (an M134 box takes only its own kind of round). What is in the slot stays there when you close the board.
+  - **USE CYCLE:** fills the magazine with several kinds in an order you choose, such as tracer, FMJ, FMJ. The bottom row is loaded first, so the top row is fired first. The buttons become **+1 CYCLE** and **+3 CYCLE**.
+  - **Put rounds back:** let go of rounds in front of the tab, or press **B / Y** there while you hold rounds, a magazine, a clip or a speedloader. They go into the set chosen in the tab.
+- **UNLOAD TABLE** (new button above CLEAR TABLE): puts the rounds on the table into the open set: loose ones, and those in magazines, clips, speedloaders and ammo boxes. With the AMMO tab open, they go into the set chosen there. Guns, bags and fired casings are left alone.
+- **Where these rounds go:** first onto stacks of the same kind, then into the first free cells. Rounds that do not fit stay where they are; only the ones you let go of in front of the AMMO tab fall.
+- **DELETED** (new tab on the side panel): keeps the last 300 items you deleted, even after you restart the game. Point at one to see its name and how it was deleted. Grip takes it back into your hand.
+  - Kept: what you drop on TRASH, and what you delete in TRASH MODE, with CLEAR TABLE or with a page. Also what was in the vise but could not be loaded (for example, because its mod is not installed).
+  - Not kept: fired casings, and items deleted with a whole set.
+  - To delete for good: **DELETE ALL** (press twice) empties the list; in **TRASH MODE**, trigger deletes one item.
+- **B / Y** over the grid now also takes rounds out of clips and speedloaders (before: only magazines).
+
+### Changed
+
+- MINI PAGE is now called **SIDE PAGE** (its tab: SIDE).
+- The side panel starts with **OFF** each time you open a board. SIDE PAGE still remembers its set and page.
+- Cards of magazines and guns show how full they are as one number, like **17/30** (a gun with one more in the chamber: **1+17/30**). Icons show it too.
+- **Icons of heavy items** load only when you press them (trigger or grip). Before, some loaded by themselves when a similar gun was already loaded (mostly Modular Workshop guns). Once loaded, an item stays real until you close the game.
+- Trigger also loads an icon with your hand right at it (before: only when pointing).
+- **The same page on two boards** (or on a board and SIDE PAGE): pressing an icon brings over only that item, not the whole page. You can store, take and delete items on both.
+- **Missing mods:** point at an item whose mods are not installed, and its nameplate lists them, one per line.
+- The vise takes a platform only when you let go of it there. One that falls or lies near the vise stays where it is.
+- A bag you drop on TRASH, or delete with CLEAR TABLE, goes together with what is in it.
+- Saving is lighter: only the pages that changed are prepared again (before: the whole stash, every time).
+
+### Fixed
+
+- What was in the vise (the platform and the gun on it) was not saved: it was lost when the scene changed or the game closed. It is now saved and comes back.
+- On the top display, long texts could cover each other, so you could not read them (the missing mods of an item, for example). Now they are shortened instead.
+
 ## 1.2.2 - 2026-12-03
 
 ### Fixed

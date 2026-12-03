@@ -11,13 +11,14 @@ namespace StashBoard
 	/// NotWolfie's ModulAR Workshop Platform) at the table's front edge, its top 1 cm above the table's rim. Its middle is
 	/// on the edge (half of it on the table) or further toward you (then it reaches back to the edge, round at both ends);
 	/// without the table it stands on its own where that edge would be. Its radius is the platform's + 1 cm.
-	/// A ring on it shows where the platform goes; a platform let go near it snaps in and stays there, level, moving with the
+	/// A ring on it shows where the platform goes; a platform let go near it by hand snaps in (one that falls or lies there does not) and stays there, level, moving with the
 	/// table; grabbing it takes it out. Handles: the clear cylinder under the stand moves it left / right (on its own: also
 	/// up / down), the small blocks low at its sides toward you / away, the short bar in front (at its top) turns the
 	/// platform (+-90 degrees).
 	/// Left / right and turning click into the middle. Changing the set keeps it (it goes to that set's table).
 	/// When the vise goes away (board closed, vise turned off) the platform and the gun on it are stored and destroyed;
-	/// they come back onto the stand the next time it is shown.
+	/// they come back onto the stand the next time it is shown. What cannot be loaded (its mod is not installed, ...) goes to the
+	/// DELETED list, so that it is not lost when something else is put there.
 	/// While a platform is on the stand it is parented to it and the gun on it is hidden during the game's scene scan:
 	/// scene saves leave them out (they are in the stash instead, written when the platform snaps in and with every scene save).
 	/// </summary>
@@ -58,19 +59,22 @@ namespace StashBoard
 		private float _vpMeasureAt;
 		private bool _viseSpawning;                   // a stored platform / gun is being spawned
 		private float _viseSpawnStarted;
-		private StashEntry _viseSpawnEntry;
-		private readonly HashSet<string> _viseFailed = new HashSet<string>(); // stored entries that could not be spawned
+		private SpawnRequest _viseSpawnReq;
+		private readonly HashSet<string> _viseFailed = new HashSet<string>(); // stored entries that could not be spawned: not tried again
 		private StashEntry _viseGunStored;            // the stored gun, not on the platform yet: it stays stored until it is
 		private int _viseGunDueFrame;
 		private float _dragViseStartX, _dragViseStartOut;
 		private Vector3 _dragViseStartPos;
 		private readonly HashSet<FVRPhysicalObject> _viseNearLogged = new HashSet<FVRPhysicalObject>();
+		private List<FVRPhysicalObject> _viseInHand = new List<FVRPhysicalObject>(); // platforms held near the stand, as last looked
+		private List<FVRPhysicalObject> _viseInHandNow = new List<FVRPhysicalObject>();
 		private List<FVRPhysicalObject> _viseHidden;  // hidden during the game's scene scan
 		private FVRPhysicalObject _viseSeenGun;       // what was on the platform at the last scan
 		private float _viseSeenAt;
 		private bool _viseSeenChanged;
 
 		private static Board _viseBoard;              // the board that shows the vise (one at a time)
+		private static readonly HashSet<string> _viseLive = new HashSet<string>(); // stored entries that are there as objects now (while a platform is in the vise)
 		private static readonly Collider[] _viseOverlap = new Collider[512];
 
 		private static StashVise ViseData
@@ -717,9 +721,12 @@ namespace StashBoard
 			if (_viseSpawning && Time.realtimeSinceStartup - _viseSpawnStarted > 90f)
 			{
 				// the game's loader never called back
-				StashBoardPlugin.Log.LogWarning("Vise: loading took too long; given up (the stored data is kept).");
-				if (_viseSpawnEntry != null) _viseFailed.Add(_viseSpawnEntry.Id);
 				_viseSpawning = false;
+				if (_viseSpawnReq != null)
+				{
+					ReleaseShim(_viseSpawnReq);
+					ViseToDeleted(_viseSpawnReq.Entry, "loading took too long"); // removed if it still comes
+				}
 			}
 			if (_closing) return;
 			if (ViseOnSetting())
@@ -732,11 +739,16 @@ namespace StashBoard
 				if (_viseBoard == this && ReferenceEquals(_vp, null) && !_viseSpawning) _viseBoard = null;
 			}
 			UpdateViseGuide();
-			if (_viseRoot == null || !ReferenceEquals(_vp, null) || _viseSpawning) return;
+			if (_viseRoot == null || !ReferenceEquals(_vp, null) || _viseSpawning)
+			{
+				_viseInHand.Clear(); // not looked for now: an old sighting must not count later
+				return;
+			}
 			StashEntry pe = ViseEntry(0);
 			if (pe != null && !_viseFailed.Contains(pe.Id))
 			{
-				SpawnViseEntry(pe, true);
+				if (Loaders.Ready()) SpawnViseEntry(pe, true); // while mods are loading, theirs would look missing
+				else _viseInHand.Clear();
 				return;
 			}
 			TrySnapPlatform();
@@ -756,6 +768,7 @@ namespace StashBoard
 			{
 				FVRPhysicalObject p = _vp;
 				ReleaseVise(true);
+				_viseInHand.Add(p); // let go again at once: back in
 				if (p.transform.parent != null) p.SetParentage(null);
 				Flash(L("Platform taken out of the vise", "プラットフォームをバイスから外しました"));
 				return;
@@ -776,7 +789,7 @@ namespace StashBoard
 			}
 			PosePlatform();
 			// the stored gun goes back onto it (a frame after the platform came, then it is settled)
-			if (_viseGunStored != null && !_viseSpawning && Time.frameCount >= _viseGunDueFrame && !_viseFailed.Contains(_viseGunStored.Id))
+			if (_viseGunStored != null && !_viseSpawning && Time.frameCount >= _viseGunDueFrame && !_viseFailed.Contains(_viseGunStored.Id) && Loaders.Ready())
 				SpawnViseEntry(_viseGunStored, false);
 			// a gun put on / taken off: stored a second after (so the stash is right even if the game stops)
 			FVRPhysicalObject gun = GunOnPlatform();
@@ -866,10 +879,14 @@ namespace StashBoard
 			return any ? b : ComputeLocalBounds(root, skip);
 		}
 
-		/// <summary>A platform near the stand that is let go (not held) snaps in. Looked for every few frames.</summary>
+		/// <summary>
+		/// A platform that was held near the stand and is now let go there snaps in. One that fell, rolled or was put down there by
+		/// something else is left alone. Looked for every few frames; every frame while one is held near.
+		/// </summary>
 		private void TrySnapPlatform()
 		{
-			if (Time.frameCount % 5 != 0) return;
+			if (Time.frameCount % 5 != 0 && _viseInHand.Count == 0) return;
+			_viseInHandNow.Clear();
 			Vector3 c = _viseRoot.transform.position + Vector3.up * 0.05f;
 			int n = Physics.OverlapSphereNonAlloc(c, _viseR + 0.15f, _viseOverlap, ~0, QueryTriggerInteraction.Ignore);
 			FVRPhysicalObject found = null;
@@ -882,10 +899,12 @@ namespace StashBoard
 				Rigidbody rb = col.attachedRigidbody;
 				FVRPhysicalObject o = rb != null ? rb.GetComponent<FVRPhysicalObject>() : null;
 				if (o == null || !IsPlatform(o)) continue;
-				string why = o.IsHeld ? null : o.QuickbeltSlot != null ? "it is in a slot" : IsShownAnywhere(o) ? "it is shown on a board" : "";
+				string why = o.IsHeld ? null : o.QuickbeltSlot != null ? "it is in a slot" : IsShownAnywhere(o) ? "it is shown on a board"
+					: !_viseInHand.Contains(o) ? "it was not let go there by hand" : "";
 				if (why == null)
 				{
 					held = true; // still in the hand: the ring lights up
+					if (!_viseInHandNow.Contains(o)) _viseInHandNow.Add(o);
 					continue;
 				}
 				if (why.Length > 0)
@@ -896,7 +915,11 @@ namespace StashBoard
 				found = o;
 			}
 			_viseGuideHot = held;
+			List<FVRPhysicalObject> seen = _viseInHand;
+			_viseInHand = _viseInHandNow;
+			_viseInHandNow = seen;
 			if (found == null) return;
+			_viseInHand.Clear();
 			_viseGuideHot = false;
 			TakePlatform(found); // turned as the bar in front says
 			_viseGunStored = ViseEntry(1); // a stored gun that never made it onto the last platform
@@ -937,13 +960,73 @@ namespace StashBoard
 				StashVise vd = ViseData;
 				List<StashEntry> keep = new List<StashEntry>();
 				if (_viseGunStored != null) keep.Add(_viseGunStored);
-				if (vd.Items.Count != keep.Count || (keep.Count > 0 && vd.Items[0] != keep[0]))
-				{
-					vd.Items = keep;
-					SaveSoon();
-				}
+				if (vd.Items.Count != keep.Count || (keep.Count > 0 && vd.Items[0] != keep[0])) SetViseItems(keep);
 			}
 			_viseGunStored = null;
+			_viseLive.Clear();
+		}
+
+		/// <summary>
+		/// What is stored for the vise from now on. What was stored and is dropped here without having come back goes to the
+		/// DELETED list.
+		/// </summary>
+		private void SetViseItems(List<StashEntry> l)
+		{
+			StashVise vd = ViseData;
+			List<StashEntry> lost = new List<StashEntry>();
+			foreach (StashEntry e in vd.Items)
+				if (e != null && !string.IsNullOrEmpty(e.VaultJson) && !l.Contains(e) && !_viseLive.Contains(e.Id)) lost.Add(e);
+			vd.Items = l;
+			SaveSoon();
+			if (lost.Count == 0) return;
+			if (!ViseRemember(lost)) l.AddRange(lost); // stay here, then
+			else StashBoardPlugin.Log.LogWarning("Vise: " + EntryNames(lost) + " did not come back and something else is there now; moved to the DELETED list.");
+		}
+
+		/// <summary>
+		/// A stored platform or gun that cannot be loaded leaves the vise: into the DELETED list, its data as it was stored. The gun
+		/// stored with a platform goes along (nothing would show that it is still there). From the list they can be taken back
+		/// where their mods are installed.
+		/// </summary>
+		private void ViseToDeleted(StashEntry e, string why, bool missingMods = false)
+		{
+			_viseFailed.Add(e.Id); // not tried again, even if it cannot be moved
+			StashVise vd = ViseData;
+			if (!vd.Items.Contains(e)) return;
+			List<StashEntry> go = new List<StashEntry> { e };
+			if (e.X == 0)
+				foreach (StashEntry g in vd.Items)
+					if (g != null && g != e && !_viseLive.Contains(g.Id)) go.Add(g);
+			if (!ViseRemember(go))
+			{
+				StashBoardPlugin.Log.LogWarning("Vise: " + e.DisplayName + " not loaded, " + why + ". The stored data is kept.");
+				Flash(L("Could not load " + NameOf(e), NameOf(e) + " を読み込めませんでした"));
+				return;
+			}
+			List<StashEntry> l = new List<StashEntry>();
+			foreach (StashEntry x in vd.Items) if (!go.Contains(x)) l.Add(x);
+			vd.Items = l;
+			if (_viseGunStored != null && go.Contains(_viseGunStored)) _viseGunStored = null;
+			SaveSoon();
+			StashBoardPlugin.Log.LogWarning("Vise: " + e.DisplayName + " not loaded, " + why + ". Moved to the DELETED list: " + EntryNames(go) + ".");
+			string name = NameOf(e) + (go.Count > 1 ? " +" + (go.Count - 1) : "");
+			Flash(missingMods ? L("Missing mods: moved from the vise to DELETED: ", "必要な mod がないため、バイスから DELETED に移しました：") + name
+				: L("Could not be loaded: moved from the vise to DELETED: ", "読み込めないため、バイスから DELETED に移しました：") + name, 6f);
+		}
+
+		/// <summary>Stored entries of the vise into the DELETED list; false if that failed (or there is no data in them).</summary>
+		private static bool ViseRemember(List<StashEntry> list)
+		{
+			List<DeletedItem> d = new List<DeletedItem>();
+			foreach (StashEntry e in list) if (!string.IsNullOrEmpty(e.VaultJson)) d.Add(NewDeleted(e.Copy(), DeletedBy.Vise));
+			return AddDeleted(d);
+		}
+
+		private static string EntryNames(List<StashEntry> list)
+		{
+			List<string> n = new List<string>();
+			foreach (StashEntry e in list) n.Add(e.DisplayName);
+			return string.Join(", ", n.ToArray());
 		}
 
 		private static StashEntry ViseEntry(int role)
@@ -968,16 +1051,14 @@ namespace StashBoard
 			List<StashEntry> l = new List<StashEntry> { pe };
 			if (ge != null)
 			{
-				if (_viseGunStored != null && !_viseSpawning)
-				{
-					StashBoardPlugin.Log.LogWarning("Vise: the stored " + _viseGunStored.DisplayName + " could not be loaded and is no longer kept (" + ge.DisplayName + " is on the platform now).");
-					_viseGunStored = null;
-				}
 				l.Add(ge);
+				// something else is on the platform: the stored gun's place is taken, unless it is being loaded (then it is left next to the vise)
+				if (!_viseSpawning || _closing || _viseRoot == null) _viseGunStored = null;
 			}
-			else if (_viseGunStored != null) l.Add(_viseGunStored); // not on the platform yet: stays stored
-			ViseData.Items = l;
-			SaveSoon();
+			if (_viseGunStored != null) l.Add(_viseGunStored); // not on the platform yet: stays stored
+			SetViseItems(l);
+			_viseLive.Add(pe.Id);
+			if (ge != null) _viseLive.Add(ge.Id);
 			_viseSeenGun = GunOnPlatform();
 			_viseSeenChanged = false;
 			return true;
@@ -1003,8 +1084,14 @@ namespace StashBoard
 					if (gun.transform.parent != null) gun.SetParentage(null);
 					try { ge = ScanToEntry(gun, 1); }
 					catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Vise: could not read " + Named(gun) + ": " + ex.Message); }
-					if (ge == null) return false;
+					if (ge == null)
+					{
+						StashBoardPlugin.Log.LogWarning("Vise: the game could not read " + Named(gun) + "; what is in the vise is not stored.");
+						return false;
+					}
 				}
+				// on the stand it is the stand's child, and the game does not scan an item that is something's child
+				if (parent != null) _vp.SetParentage(null);
 				try { pe = ScanToEntry(_vp, 0); }
 				catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Vise: could not read " + Named(_vp) + ": " + ex.Message); }
 			}
@@ -1017,14 +1104,22 @@ namespace StashBoard
 					catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Vise: could not put " + Named(gun) + " back on the platform: " + ex.Message); }
 				}
 			}
+			if (pe == null && !_viseScanWarned)
+			{
+				_viseScanWarned = true;
+				StashBoardPlugin.Log.LogWarning("Vise: the game could not read " + Named(_vp) + "; what is in the vise is not stored.");
+			}
 			return pe != null;
 		}
+
+		private bool _viseScanWarned;
 
 		private static StashEntry ScanToEntry(FVRPhysicalObject o, int role)
 		{
 			if (o == null || o.ObjectWrapper == null) return null;
 			VaultFile vf = new VaultFile();
 			if (!ScanItem(vf, o) || vf.Objects == null || vf.Objects.Count < 1) return null;
+			foreach (string id in ElementIds(vf)) ModNames.Learn(id); // to name the mod in a profile without it
 			return new StashEntry
 			{
 				Id = Guid.NewGuid().ToString("N"),
@@ -1102,8 +1197,7 @@ namespace StashBoard
 			catch (Exception) { }
 			if (vf == null || vf.Objects == null || vf.Objects.Count == 0)
 			{
-				_viseFailed.Add(e.Id);
-				StashBoardPlugin.Log.LogWarning("Vise: bad data for " + e.DisplayName + "; the stored data is kept.");
+				ViseToDeleted(e, "bad data");
 				return;
 			}
 			if (platform && vf.Objects.Count > 1)
@@ -1120,9 +1214,7 @@ namespace StashBoard
 			ModularParts.AddMissing(vf, absent);
 			if (absent.Count > 0)
 			{
-				_viseFailed.Add(e.Id);
-				StashBoardPlugin.Log.LogWarning("Vise: " + e.DisplayName + " not loaded, missing mod(s): " + string.Join(", ", MissingMods(absent).ToArray()) + ". The stored data is kept.");
-				Flash(e.DisplayName + L(": missing mods", "：必要な mod がありません"));
+				ViseToDeleted(e, "missing mod(s): " + string.Join(", ", MissingMods(absent).ToArray()), true);
 				return;
 			}
 			SpawnRequest req = new SpawnRequest { Entry = e, Started = Time.realtimeSinceStartup, Modular = LooksModular(e), Owner = this, File = vf, Vise = true };
@@ -1130,31 +1222,42 @@ namespace StashBoard
 			Transform at = _viseRoot != null ? _viseRoot.transform : transform;
 			req.Anchor.transform.position = at.position + Vector3.up * (platform ? 0.25f : 0.45f);
 			req.Anchor.transform.rotation = at.rotation;
+			int before = ElementIds(vf).Count;
 			req.Shim = SpawnerIdShim.Apply(vf);
 			_pendingShims.Add(req.Shim);
 			_spawnFiles[vf] = req;
 			_viseSpawning = true;
 			_viseSpawnStarted = Time.realtimeSinceStartup;
-			_viseSpawnEntry = e;
+			_viseSpawnReq = req;
 			if (platform) _viseBoard = this;
 			string err = null;
-			bool ok = false;
+			bool ok = false, starting = true;
 			try
 			{
 				ok = VaultSystem.SpawnVaultFile(vf, req.Anchor.transform, true, false, false, out err, Vector3.zero,
-					new VaultSystem.ReturnObjectListDelegate(objs => OnViseSpawned(req, objs, platform)), false, -1);
+					new VaultSystem.ReturnObjectListDelegate(objs =>
+					{
+						req.Objs = objs ?? new List<FVRPhysicalObject>();
+						if (!starting) OnViseSpawned(req, platform);
+					}), false, -1);
 			}
 			catch (Exception ex) { err = ex.Message; }
+			starting = false;
+			// the game's loader removes parts it cannot spawn from the file it was given: compare
+			if (ElementIds(vf).Count < before) req.Lossy = true;
 			if (!ok)
 			{
+				DestroyAll(req.Objs);
 				ViseSpawnFailed(req, err);
 				return;
 			}
 			StashBoardPlugin.Detail("Vise: loading " + e.DisplayName + (platform ? "" : " onto the platform") + ".");
+			if (req.Objs != null) OnViseSpawned(req, platform); // it came at once
 		}
 
-		private void OnViseSpawned(SpawnRequest req, List<FVRPhysicalObject> objs, bool platform)
+		private void OnViseSpawned(SpawnRequest req, bool platform)
 		{
+			List<FVRPhysicalObject> objs = req.Objs;
 			req.Done = true;
 			if (req.File != null) _spawnFiles.Remove(req.File);
 			if (req.Anchor != null) Destroy(req.Anchor);
@@ -1168,31 +1271,32 @@ namespace StashBoard
 			}
 			LogMountFixes(req);
 			ReleaseShim(req);
-			if (_viseSpawnEntry == req.Entry) _viseSpawning = false;
+			if (_viseSpawnReq == req) _viseSpawning = false;
 			FVRPhysicalObject root = null;
-			if (objs != null)
-			{
-				foreach (FVRPhysicalObject o in objs)
-					if (o != null && root == null && o.ObjectWrapper != null && o.ObjectWrapper.ItemID == req.Entry.ItemID) root = o;
-				if (root == null && objs.Count > 0) root = objs[0];
-			}
+			foreach (FVRPhysicalObject o in objs)
+				if (o != null && root == null && o.ObjectWrapper != null && o.ObjectWrapper.ItemID == req.Entry.ItemID) root = o;
+			if (root == null && objs.Count > 0) root = objs[0];
 			bool stale = _closing || _viseRoot == null || (platform ? !ReferenceEquals(_vp, null) : _vp == null);
-			if (root == null || stale)
+			if (root == null || req.Lossy || stale || !ViseData.Items.Contains(req.Entry))
 			{
-				// nothing came, or the vise / platform went away meanwhile: the data is still stored
+				// the vise / platform went away meanwhile: the data is still stored (or in the DELETED list); it did not come whole: there too
 				DestroyAll(objs);
-				if (root == null && !stale) _viseFailed.Add(req.Entry.Id);
+				if (!stale) ViseToDeleted(req.Entry, root == null ? "nothing was loaded" : "some parts could not be loaded");
 				return;
 			}
 			HashSet<FVRPhysicalObject> inside = new HashSet<FVRPhysicalObject>(ContentsOf(root));
 			foreach (FVRPhysicalObject o in objs)
 				if (o != null && o != root && !inside.Contains(o) && !o.transform.IsChildOf(root.transform)) Destroy(o.gameObject);
+			// parts that did not go back on: what is stored from now on is without them, so the whole of it is also kept in the DELETED list
+			if (!platform && StoredObjectCount(req.Entry) == 1 && MissingAfterSpawn(root, req.Entry).Count > 0 && ViseRemember(new List<StashEntry> { req.Entry }))
+				Flash(L("Some parts are missing; it is also kept in DELETED", "欠けた部品があるため、DELETED にも残しました"), 6f);
 			try
 			{
 				ItemState.RestoreParts(root, req.Entry.Parts);
 				ItemState.RestoreProxies(root, req.Entry.Proxies);
 			}
 			catch (Exception ex) { StashBoardPlugin.Detail("Vise: " + req.Entry.DisplayName + ": " + ex.Message); }
+			_viseLive.Add(req.Entry.Id);
 			if (platform)
 			{
 				TakePlatform(root);
@@ -1222,16 +1326,15 @@ namespace StashBoard
 			req.Anchor = null;
 			ReleaseShim(req);
 			req.Done = true;
-			_viseFailed.Add(req.Entry.Id);
-			if (_viseSpawnEntry == req.Entry) _viseSpawning = false;
-			StashBoardPlugin.Log.LogWarning("Vise: could not load " + req.Entry.DisplayName + (why != null ? " (" + why + ")" : "") + "; the stored data is kept.");
+			if (_viseSpawnReq == req) _viseSpawning = false;
+			ViseToDeleted(req.Entry, why ?? "the game could not load it");
 		}
 
 		/// <summary>MountFix: the game's loader stopped with an error on the vise's platform or its gun.</summary>
 		private void ViseLoaderFailed(SpawnRequest req)
 		{
-			_viseFailed.Add(req.Entry.Id);
-			if (_viseSpawnEntry == req.Entry) _viseSpawning = false;
+			if (_viseSpawnReq == req) _viseSpawning = false;
+			ViseToDeleted(req.Entry, "the game's loader stopped with an error");
 		}
 
 		// ---------- closing / a new board ----------
@@ -1248,6 +1351,25 @@ namespace StashBoard
 			}
 			_viseSpawning = false;
 			if (_viseBoard == this) _viseBoard = null; // another open board shows it now
+		}
+
+		/// <summary>
+		/// The board was destroyed without being closed: what is in the vise may be half gone already, so it is not scanned
+		/// again (a gun destroyed before its platform would be lost). It comes back as last stored.
+		/// </summary>
+		private void DropVise()
+		{
+			if (!ReferenceEquals(_vp, null)) ReleaseVise(false);
+			_viseSpawning = false;
+			if (_viseBoard == this) _viseBoard = null;
+		}
+
+		/// <summary>The game quits: what is in the vise as it is now (its gun may have got other parts since it was put on).</summary>
+		private void SnapshotViseForQuit()
+		{
+			if (ReferenceEquals(_vp, null) || _vp == null || _vp.IsHeld || _viseSpawning) return;
+			try { SnapshotVise(); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Vise: " + ex.Message); }
 		}
 
 		/// <summary>Rebuild: the platform goes to the new board as it is (not stored and spawned again).</summary>

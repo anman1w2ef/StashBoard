@@ -16,7 +16,8 @@ namespace StashBoard
 		public int CurrentGroup;
 		public bool PanelClosed; // the board's right-hand panel folded away (< / > button)
 		public StashVise Vise = new StashVise(); // one vise for all sets and boards
-		// The side panel's small page view: shown (1) or not (0), and which set / page it shows (-1 = not chosen yet)
+		// The side panel's tab last pressed: SIDE PAGE (1), DELETED (2) or OFF (0) (only versions before 1.3.0 open with it, boards now
+		// start with OFF), and which set / page SIDE PAGE shows (-1 = not chosen yet)
 		public int MiniView;
 		public int MiniSet = -1;
 		public int MiniPage;
@@ -27,6 +28,14 @@ namespace StashBoard
 		public int Language;
 		// Version 1 only (kept so old files can be read)
 		public List<StashPage> Pages = new List<StashPage>();
+
+		/// <summary>A copy with no sets, for making the text page by page (StashText).</summary>
+		internal StashData WithoutSets()
+		{
+			StashData d = (StashData)MemberwiseClone();
+			d.Groups = new List<StashGroup>();
+			return d;
+		}
 	}
 
 	/// <summary>
@@ -67,7 +76,15 @@ namespace StashBoard
 		public float TableForward;
 		// Rounds per slot: 0 = H3VR (as many as can be palmed), 1 = EFT like (100)
 		public int AmmoMode;
-		public List<StashPage> Pages = new List<StashPage>();
+		public List<StashPage> Pages = new List<StashPage>(); // stays last: StashText puts the pages' text at the end
+
+		/// <summary>A copy with no pages, for making the text page by page (StashText).</summary>
+		internal StashGroup WithoutPages()
+		{
+			StashGroup g = (StashGroup)MemberwiseClone();
+			g.Pages = new List<StashPage>();
+			return g;
+		}
 
 		/// <summary>A new set: the defaults, written into it.</summary>
 		public static StashGroup New(string name)
@@ -110,6 +127,7 @@ namespace StashBoard
 	/// <summary>
 	/// One stored item. The item itself is kept as an H3VR VaultFile (the same format the game's
 	/// Vault / scene saves use), serialized to JSON, so attachments, magazines and rounds are kept.
+	/// A field added here or to PartState must be added to StashText too (it says so in the log until it is).
 	/// </summary>
 	[Serializable]
 	public class StashEntry
@@ -137,6 +155,19 @@ namespace StashBoard
 		public List<string> Proxies = new List<string>();
 		// state of moving parts such as folding stocks
 		public List<PartState> Parts = new List<PartState>();
+
+		/// <summary>A copy that does not change with this one (StashText).</summary>
+		internal StashEntry Copy()
+		{
+			StashEntry e = (StashEntry)MemberwiseClone();
+			if (Proxies != null) e.Proxies = new List<string>(Proxies);
+			if (Parts != null)
+			{
+				e.Parts = new List<PartState>(Parts.Count);
+				foreach (PartState p in Parts) e.Parts.Add(p != null ? p.Copy() : null);
+			}
+			return e;
+		}
 	}
 
 	/// <summary>Saved state of one moving part (a folding stock, ...): its fields and the pose of the pieces it moves.</summary>
@@ -147,5 +178,12 @@ namespace StashBoard
 		public string Type;   // component type name
 		public int Index;     // n-th component of that type on that object
 		public List<string> Values = new List<string>(); // "kind:name=value"
+
+		internal PartState Copy()
+		{
+			PartState p = (PartState)MemberwiseClone();
+			if (Values != null) p.Values = new List<string>(Values);
+			return p;
+		}
 	}
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using UnityEngine;
@@ -96,6 +97,25 @@ namespace StashBoard
 			foreach (StashGroup g in Data.Groups)
 				foreach (StashPage p in g.Pages) { pages++; count += p.Entries.Count; }
 			StashBoardPlugin.Log.LogInfo("Stash loaded: " + Data.Groups.Count + " set(s), " + pages + " page(s), " + count + " item(s).");
+			PrepareText();
+		}
+
+		/// <summary>Every page as text once while the game starts, so that the first save has little to do too.</summary>
+		private void PrepareText()
+		{
+			if (_text.Problem != null) StashBoardPlugin.Log.LogWarning("Saving: every page is made into text each time (" + _text.Problem + ").");
+			System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+			try
+			{
+				List<byte[]> pieces = _text.Make(Data);
+				if (pieces != null)
+					StashBoardPlugin.Log.LogInfo("Stash text ready: " + _text.Total + " page(s), " + (StashText.Length(pieces) / 1024) + " KB in " + sw.Elapsed.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms.");
+			}
+			catch (Exception ex)
+			{
+				_text.Forget();
+				StashBoardPlugin.Log.LogWarning("Stash text could not be prepared: " + ex.Message);
+			}
 		}
 
 		public static readonly string[] DefaultGroupNames = { "Set1", "Set2", "Set3" };
@@ -215,48 +235,112 @@ namespace StashBoard
 
 		// Saving: the text is made here, the file is written by a background thread, so the game does not wait for the disk.
 		// No line breaks or indents (about 30 % less text to make and write); the game reads it the same way.
+		// Only the pages that changed are made into text again (StashText).
+		private readonly StashText _text = new StashText();
 		private readonly object _writeLock = new object();
-		private string _pendingJson;
+		private List<byte[]> _pendingText;
+		private bool _saved;          // something was saved since the game started
+		private int _checked, _wrong; // saves compared with the whole stash made into text, and how many were not the same
 		private bool _writerBusy;
 		private volatile bool _lastWriteFailed;
 		private volatile string _writeError;
 		private volatile float _lastWriteMs = -1f;
 
-		/// <summary>False if the stash could not be turned into text, or the last file write failed.</summary>
-		public bool Save()
+		/// <summary>
+		/// False if the stash could not be turned into text, or the last file write failed. check: also makes the whole stash
+		/// into text at once and compares (slow); if they are not the same, the whole one is written.
+		/// </summary>
+		public bool Save(bool check = false)
 		{
 			System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-			string json;
-			try { json = JsonUtility.ToJson(Data, false); }
+			List<byte[]> text = null;
+			try { text = _text.Make(Data); }
 			catch (Exception ex)
 			{
-				StashBoardPlugin.Log.LogError("Failed to save stash: " + ex);
-				return false;
+				_text.Forget();
+				StashBoardPlugin.Log.LogWarning("Saving: the pages could not be put together, the whole stash is made into text instead: " + ex.Message);
 			}
+			bool byPage = text != null;
+			if (!byPage)
+			{
+				try { text = new List<byte[]> { StashText.Bytes(JsonUtility.ToJson(Data, false)) }; }
+				catch (Exception ex)
+				{
+					StashBoardPlugin.Log.LogError("Failed to save stash: " + ex);
+					return false;
+				}
+			}
+			float ms = (float)sw.Elapsed.TotalMilliseconds;
+			if (byPage && (check || (StashBoardPlugin.IsTest && StashBoardPlugin.DetailedLog.Value))) text = Check(text);
+			_saved = true;
 			lock (_writeLock)
 			{
-				_pendingJson = json; // a newer save replaces one not written yet
+				_pendingText = text; // a newer save replaces one not written yet
 				if (!_writerBusy)
 				{
 					_writerBusy = true;
 					ThreadPool.QueueUserWorkItem(WriteLoop);
 				}
 			}
-			Perf.Saved((float)sw.Elapsed.TotalMilliseconds, json.Length);
+			Perf.Saved(ms, StashText.Length(text), byPage ? _text.Made : -1, _text.Total);
 			PollWrites();
 			return !_lastWriteFailed;
+		}
+
+		/// <summary>
+		/// The text put together from the pages must be the same as the whole stash made into text: that one is used if not.
+		/// Test builds do this when a board closes, and at every save with Detailed log on; releases when the game quits.
+		/// </summary>
+		private List<byte[]> Check(List<byte[]> text)
+		{
+			try
+			{
+				byte[] whole = StashText.Bytes(JsonUtility.ToJson(Data, false));
+				_checked++;
+				int at = StashText.Difference(text, whole);
+				if (at < 0) return text;
+				_wrong++;
+				_text.Forget();
+				int from = Math.Max(0, at - 80);
+				StashBoardPlugin.Log.LogWarning("Save check: the pages put together are NOT the same as the whole stash (byte " + at + " of " + whole.Length + ", put together "
+					+ StashText.Length(text) + "). The whole stash is saved instead. There: ..." + System.Text.Encoding.UTF8.GetString(whole, from, Math.Min(160, whole.Length - from)) + "...");
+				return new List<byte[]> { whole };
+			}
+			catch (Exception ex)
+			{
+				StashBoardPlugin.Log.LogWarning("Save check failed: " + ex.Message);
+				return text;
+			}
+		}
+
+		/// <summary>"12 save(s) compared with the whole stash, 0 not the same"; empty if none were.</summary>
+		public string CheckText()
+		{
+			return _checked == 0 ? "" : _checked + " save(s) compared with the whole stash, " + _wrong + " not the same";
+		}
+
+		/// <summary>The game quits: if anything was saved, once more from the whole stash, then wait for the file.</summary>
+		public void Quit(int waitMs)
+		{
+			if (_saved)
+			{
+				Save(true);
+				_saved = false; // the boards and the plugin both call this
+				if (StashBoardPlugin.IsTest) StashBoardPlugin.Log.LogInfo("Save check: " + CheckText() + ".");
+			}
+			WaitForWrites(waitMs);
 		}
 
 		private void WriteLoop(object state)
 		{
 			while (true)
 			{
-				string json;
+				List<byte[]> text;
 				lock (_writeLock)
 				{
-					json = _pendingJson;
-					_pendingJson = null;
-					if (json == null)
+					text = _pendingText;
+					_pendingText = null;
+					if (text == null)
 					{
 						_writerBusy = false;
 						Monitor.PulseAll(_writeLock);
@@ -267,7 +351,8 @@ namespace StashBoard
 				string tmp = _path + ".tmp";
 				try
 				{
-					File.WriteAllText(tmp, json);
+					using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.Read, 65536))
+						foreach (byte[] b in text) fs.Write(b, 0, b.Length);
 					if (File.Exists(_path))
 					{
 						File.Copy(_path, _path + ".bak", true);

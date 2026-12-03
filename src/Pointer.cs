@@ -7,7 +7,7 @@ namespace StashBoard
 {
 	/// <summary>
 	/// Pointing at the board and taking items from it (OPTIONS > UNIVERSAL OPTIONS > POINTER).
-	/// - HOLD B / Y (default): on the grid (the items, a set's cells, the side panel's small page) the game's pointer does nothing;
+	/// - HOLD B / Y (default): on the grid (the items, a set's cells, the side panel's small page and DELETED list) the game's pointer does nothing;
 	///   hold the button of the game's grab laser (B / Y; touchpad press in classic controls) and its laser points there instead.
 	///   Buttons, handles and windows work with the game's pointer as always.
 	/// - ALWAYS: the game's pointer works on the grid too.
@@ -102,7 +102,7 @@ namespace StashBoard
 			{
 				StashEntry e;
 				if (b == null || b._modal != ModalKind.None || (b._miniParent != null && b._miniParent._modal != ModalKind.None)) continue;
-				if (b.AtGrid(p, out e)) { near = true; break; }
+				if (b.AtGrid(p, out e) || b.AtDeleted(p) || b.AtAmmoRow(p)) { near = true; break; }
 			}
 			_nearFrame[hi] = Time.frameCount;
 			_nearHand[hi] = near;
@@ -124,24 +124,18 @@ namespace StashBoard
 			_tooltipEntry = e;
 			_tooltipLocal = new Vector3(lp.x, lp.y, 0f);
 			_tooltipFrame = Time.frameCount;
-			if (_viewOnly)
-			{
-				// open on another board: trigger / grip moves the page here
-				if (hand.Input.GripDown || hand.Input.TriggerDown) TakeOver(e, hand);
-				return true;
-			}
 			if (_trashMode && hand.Input.TriggerDown)
 			{
 				DeleteEntry(e); // TRASH MODE: as with the pointer
 				return true;
 			}
-			if (!hand.Input.GripDown || hand.CurrentInteractable != null) return true;
-			if (_displayed.ContainsKey(e.Id))
+			if (hand.CurrentInteractable != null) return true;
+			if (hand.Input.GripDown && _displayed.ContainsKey(e.Id))
 			{
 				_retrieveHand = hand;
 				_retrieveEntry = e;
 			}
-			else if (_iconEntries.Contains(e.Id) && !_onDemand.Contains(e.Id)) StartCoroutine(LoadOnDemand(e, hand));
+			else if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(e.Id)) PressIcon(e, hand);
 			return true;
 		}
 
@@ -157,7 +151,10 @@ namespace StashBoard
 			if (_closing) return false;
 			BoardButton b = p.Target as BoardButton;
 			if (p.Kind == BoardPointable.PointKind.Button || p.Kind == BoardPointable.PointKind.Handle)
-				return b != null && Usable(b);
+			{
+				if (b == null || !Usable(b)) return false;
+				return b.OnGrip == null || (PointerAlways && !HandAtGrid(hand)); // an item of the DELETED list: as on the grid
+			}
 			if (_modal != ModalKind.None || (_miniParent != null && _miniParent._modal != ModalKind.None)) return false;
 			if (!PointerAlways || HandAtGrid(hand)) return false;
 			StashEntry e = null;

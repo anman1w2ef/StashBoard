@@ -4,7 +4,7 @@ H3VR（Hot Dogs, Horseshoes & Hand Grenades）用の BepInEx 5 プラグイン�
 
 - 公開先：Thunderstore の `AnNmann_1w2ef/StashBoard`、GitHub の `anman1w2ef/StashBoard`（MIT）
 - 依存：Sodalite 1.5.2 以降（`[BepInDependency("nrgill28.Sodalite")]`）
-- 公開済みの最新版は 1.2.2（2026-12-03）です。予定は `docs/dev/roadmap.md` にあります。
+- 公開済みの最新版は 1.3.0（2026-12-03）です。予定は `docs/dev/roadmap.md` にあります。
 
 作業の進め方と本人との約束事は `CLAUDE.local.md` にあります（必ず従うこと）。
 
@@ -53,11 +53,14 @@ dotnet run --project tools/Pack -- <label> [--backup-stash]   # テスト版・�
   - すべての mod プロファイルで共通で、置き場所は `%USERPROFILE%\AppData\LocalLow\RUST LTD\Hot Dogs Horseshoes and Hand Grenades\StashBoard\` です。
   - `StashStore.cs` が JsonUtility で整形なしの JSON にし、裏のスレッドで書き込み、`.bak` を残します。
   - 変更したら `SaveSoon()` を呼びます。1 秒以内の変更はまとめて 1 回で保存し、閉じる・シーン移動・終了のときはすぐ保存します。
+  - `StashEntry` / `PartState` / `StashPage` に項目を足したら、`StashText.cs` にも足します（変化を見つけるため）。
   - `Data.cs` の項目を変えるときは、古い版との互換を考えてください。古い版は知らない項目を落として保存するので、プロファイルごとに版が違うと消えます。
+- 消したアイテムの一覧（`deleted.json`、同じフォルダ）：`Deleted.cs` が読み書きします。古い版は知らない項目を落とすので、`stash.json` とは別にしています。
+- AMMO タブのスロットの中身とサイクル（`ammo.json`、同じフォルダ）：`Ammo.cs` が読み書きします。別にしている理由は `deleted.json` と同じです。
 - アイテムのマス数（`SizeRules.cs`、`AmmoStacks.cs`、`sizes.json`）：ルールを足したり変えたりしたときは、どのルールをどう変えたかを毎回本人に説明します。
 - `Board.cs` は約 1 万行の partial class です。
   - 探すときは `// ---------- 名前 ----------` の区切りを目印にしてください。一覧は `docs/dev/architecture.md` にあります。
-  - Lang.cs、MiniPanel.cs、Pointer.cs、Vise.cs、WholeItem.cs も同じ `Board` の一部です。
+  - Lang.cs、MiniPanel.cs、DeletedPanel.cs、AmmoPanel.cs、AmmoRounds.cs、AmmoStore.cs、Shared.cs、Pointer.cs、Vise.cs、WholeItem.cs も同じ `Board` の一部です。
 - 各ファイルの先頭の `/// <summary>` に、そのファイルの役割と、ゲーム側の事情が書いてあります。変更するときは先にそこを読んでください。
 
 ## もっと詳しく

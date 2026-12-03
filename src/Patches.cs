@@ -62,7 +62,8 @@ namespace StashBoard
 		private static readonly FieldInfo DumpFlag = typeof(FVRFireArmRound).GetField("m_proxyDumpFlag", BindingFlags.Instance | BindingFlags.NonPublic);
 
 		/// <summary>
-		/// B / Y (touchpad up) with rounds in the hand over the board's grid: one round goes into the slot under the hand.
+		/// B / Y (touchpad up) with rounds in the hand over the board's grid: one round goes into the slot under the hand
+		/// (in front of the AMMO tab: into its set).
 		/// If that slot cannot take it (full stack, other item), the game's own action runs (the round is dropped / handed over).
 		/// </summary>
 		[HarmonyPatch(typeof(FVRFireArmRound), "UpdateInteraction")]
@@ -129,8 +130,8 @@ namespace StashBoard
 	}
 
 	/// <summary>
-	/// B / Y (or touchpad up) on a held magazine normally ejects one round. Over the board's grid, the round goes
-	/// into the stash instead (added to a stack of the same rounds, or a new stack), and the game's own eject is skipped.
+	/// B / Y (or touchpad up) on a held magazine, clip or speedloader normally ejects one round. Over the board's grid, or in front of
+	/// its AMMO tab, the round goes into the stash instead, and the game's own eject is skipped.
 	/// </summary>
 	internal static class MagazinePatches
 	{
@@ -138,17 +139,29 @@ namespace StashBoard
 		[HarmonyPrefix]
 		private static void UpdateInteractionPrefix(FVRFireArmMagazine __instance, FVRViveHand hand, out int __state)
 		{
-			__state = 0;
+			__state = Unload(__instance, hand);
+		}
+
+		[HarmonyPatch(typeof(FVRFireArmMagazine), "UpdateInteraction")]
+		[HarmonyPostfix]
+		private static void UpdateInteractionPostfix(FVRViveHand hand, int __state)
+		{
+			Restore(hand, __state);
+		}
+
+		/// <summary>B / Y at a board: one round into the stash. The press is then hidden from the game's own code for this call; returns which (for Restore).</summary>
+		internal static int Unload(FVRPhysicalObject o, FVRViveHand hand)
+		{
+			int state = 0;
 			try
 			{
-				if (hand == null) return;
+				if (hand == null) return 0;
 				bool used = false;
 				foreach (Board b in Board.All)
-					if (b != null && b.IsOpen && b.TryUnloadRound(__instance, hand)) { used = true; break; }
-				if (!used) return;
-				// Hide this press from the game's own code for this call (restored right after)
-				if (hand.Input.BYButtonDown) __state |= 1;
-				if (hand.Input.TouchpadDown) __state |= 2;
+					if (b != null && b.IsOpen && b.TryUnloadRound(o, hand)) { used = true; break; }
+				if (!used) return 0;
+				if (hand.Input.BYButtonDown) state |= 1;
+				if (hand.Input.TouchpadDown) state |= 2;
 				hand.Input.BYButtonDown = false;
 				hand.Input.TouchpadDown = false;
 			}
@@ -156,15 +169,50 @@ namespace StashBoard
 			{
 				StashBoardPlugin.Log.LogWarning("Unloading into the stash failed: " + ex.Message);
 			}
+			return state;
 		}
 
-		[HarmonyPatch(typeof(FVRFireArmMagazine), "UpdateInteraction")]
+		internal static void Restore(FVRViveHand hand, int state)
+		{
+			if (state == 0 || hand == null) return;
+			if ((state & 1) != 0) hand.Input.BYButtonDown = true;
+			if ((state & 2) != 0) hand.Input.TouchpadDown = true;
+		}
+	}
+
+	/// <summary>The same for clips.</summary>
+	internal static class ClipPatches
+	{
+		[HarmonyPatch(typeof(FVRFireArmClip), "UpdateInteraction")]
+		[HarmonyPrefix]
+		private static void UpdateInteractionPrefix(FVRFireArmClip __instance, FVRViveHand hand, out int __state)
+		{
+			__state = MagazinePatches.Unload(__instance, hand);
+		}
+
+		[HarmonyPatch(typeof(FVRFireArmClip), "UpdateInteraction")]
 		[HarmonyPostfix]
 		private static void UpdateInteractionPostfix(FVRViveHand hand, int __state)
 		{
-			if (__state == 0 || hand == null) return;
-			if ((__state & 1) != 0) hand.Input.BYButtonDown = true;
-			if ((__state & 2) != 0) hand.Input.TouchpadDown = true;
+			MagazinePatches.Restore(hand, __state);
+		}
+	}
+
+	/// <summary>The same for speedloaders.</summary>
+	internal static class SpeedloaderPatches
+	{
+		[HarmonyPatch(typeof(Speedloader), "UpdateInteraction")]
+		[HarmonyPrefix]
+		private static void UpdateInteractionPrefix(Speedloader __instance, FVRViveHand hand, out int __state)
+		{
+			__state = MagazinePatches.Unload(__instance, hand);
+		}
+
+		[HarmonyPatch(typeof(Speedloader), "UpdateInteraction")]
+		[HarmonyPostfix]
+		private static void UpdateInteractionPostfix(FVRViveHand hand, int __state)
+		{
+			MagazinePatches.Restore(hand, __state);
 		}
 	}
 
