@@ -86,7 +86,6 @@ namespace StashBoard
 		/// <summary>How many of these rounds a cell of the set holds.</summary>
 		private int MaxRoundsIn(StashGroup g, FVRFireArmRound r)
 		{
-			if (g.AmmoMode == 0 && (!r.isPalmable || r.MaxPalmedAmount <= 1)) return 1; // as in CanMergeInto
 			return Mathf.Max(1, MaxRoundsPerSlot(r, g));
 		}
 

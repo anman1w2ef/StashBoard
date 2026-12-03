@@ -592,7 +592,7 @@ namespace StashBoard
 				Flash(L("Could not load " + k.Name, k.Name + " を読み込めませんでした"));
 				return;
 			}
-			int want = one || !round.isPalmable ? 1 : Mathf.Min(have, ItemState.StackMax(round));
+			int want = one ? 1 : Mathf.Min(have, ItemState.StackMax(round));
 			int got = TakeRounds(_ammoGroup, k, want);
 			if (got == 0)
 			{

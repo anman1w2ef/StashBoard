@@ -10,6 +10,7 @@ namespace StashBoard
 	/// (patch 1.0.2.0 values, read from the game's item data); the others are set by the EFT caliber closest in size.
 	/// 1 = not stackable (rockets, grenades, cannon shells and other big rounds).
 	/// Calibers not listed (mods, unknown ones) are set from the round's measured size.
+	/// Whatever the number, a round that takes more than one cell is not stacked (Board.OverOneCell).
 	/// </summary>
 	internal static class AmmoStacks
 	{

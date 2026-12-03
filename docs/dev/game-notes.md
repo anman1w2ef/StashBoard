@@ -13,6 +13,10 @@
 ## 弾（FVRFireArmRound）
 
 - **手のひらのスタック（palmed rounds）**：
+  - 持った弾で別の弾に触れて集められるのは、`isPalmable`、`MaxPalmedAmount > 1`、タグ `FVRFireArmRound` の 3 つが揃った弾だけです（タグは `OnTriggerEnter` が見ます）。
+  - 次の 5 種類は、`isPalmable = true`、`MaxPalmedAmount = 5`（マイクロロケットは 7）なのに、タグがありません。数だけを見ると、片手に 6 発持ててしまいます（1.3.0 までの不具合。1.3.1 で `ItemState.CanPalm` を作って修正）。
+    - `aRPG7Rocket`、`aPanzerFaust3`、`aM72Rocket`、`aRemoteMissile`、`mf_Microrockets`
+  - 片手から片手へ B / Y で渡す処理は、タグを見ません。この処理には手を加えていません。
   - `AddProxy` は `new GameObject("Proxy")` を作り、ワールドでの大きさを保ったまま弾の子にします（`SetParent(transform)`）。
   - そのため、縮小・拡大した弾に付けると、Proxy の scale は逆数になります。
   - `UpdateProxyPositions` は、Proxy をワールド単位で並べます。
@@ -58,12 +62,23 @@
   - `ReloadClipWithList` は「保存した数 − 容量」番目から読みます。途中まで残ったクリップでは負の番号になり、`ArgumentOutOfRangeException` で読み込みが止まります。
   - `Speedloader` も、ローダーが 0 発のときに飛ばすのは同じです。保存した数だけ先頭から入れ、残りの穴には触りません。
   - `RoundFix` で、StashBoard の読み込み中だけ、空から始めて保存した弾を入れます。マガジンは 0 発でも入れ直されるので、問題ありません。
+- **燃料（`FuelAmountLeft`）**（1.3.1 で修正）：
+  - Vault に残らないので、満タンで戻っていました。`ItemState` が種類 `@Fuel` で持ちます。
+  - 本体で燃料を持つマガジンは 6 つで、そのうち `aFlameThrowerFuel` の 5 つを対象にしています（火炎放射器のタンク 2 種、スティンガーの BCU、レーザーピストルのセル、クロスボウのバッテリー）。残りの `PotatoCannon_Cap` は、燃料が減らないので対象外です。
+  - 満タンの量は、出てきたときの値（`m_startingFuel`）です。
 - **撃ち終わった薬莢**（1.2.2 で修正）：
   - Vault は弾の種類だけを残し、撃ち終わった印を残しません。そのため、薬莢は未使用の弾で戻っていました。
   - 修正済み：薬莢と、スピードローダー（ドラム、ムーンクリップ）に残った薬莢。`ItemState` の `CaptureCasings` / `RestoreCasings` が `StashEntry.Parts` に持ちます。
   - 排出された薬莢は、ゲームの設定の時間がたつと消えます（`m_isKillCounting`）。ボードに置いたときに `SetKillCounting(false)` で止めます。
   - 修正済み：薬室に残った薬莢。`Revolver`、`SingleActionRevolver`、`BreakActionWeapon`、`Derringer`、`LAPD2019` の 5 つは、`GetChamberRoundList` が撃ち終わった弾も返します。`CaptureChambers` / `RestoreChambers` が、全部の薬室の状態を種類 `@Chambers` で `StashEntry.Parts` に持ちます。
     - ほかの銃（ボルトアクション、自動拳銃など）は撃ち終わった弾を返さないので、薬莢は消えて戻ります（コードで確認、ゲームでは未確認）。
+    - `GetChamberRoundList` を持たない銃は、薬室の中身がまったく保存されません（`M72`、`RPG7`、`CarlGustaf`、`RGM40`、`RemoteMissileLauncher`、`FBlockPistol`、`MF2_RL`、`PotatoGun` など）。1.3.1 で、この 8 つの薬室も `@Chambers` で持つようにしました（`ChambersForgotten`）。
+      - 次のものは直していません：`RevolvingShotgun` と `GrappleGun`（シリンダーの有無と揃える必要がある）、`SimpleLauncher2`（迫撃砲。筒に入った弾が発射されるおそれがある）、`Piat`、`HMFlareLauncher`、`RubberbandPistol`（`FChambers` に薬室が入っていない）、`BarrageBox`、`MeatNailer`、`HCB`、`SRG`、`Girandoni`、`Airgun`。
+    - `DoesAutoChamber` の薬室は、出したときに `Start` が弾を込めます。空でしまった M72 が、弾入りで戻る原因でした。本体では `M72A7`、`CompoundPistol`、`RayGun` の 3 つです。`RestoreChambers` が `DoesAutoChamber` を切り、切ったことを `_comesLoaded` に覚えます（もう一度しまうときに必要）。
+    - `StingerLauncher` は薬室がなく、`m_hasMissile` だけを見ます。撃った後は `@Chambers` に `-` を 1 つ入れて表します。
+    - `CarlGustaf` は、薬室に弾があるのに `ShellInsertEject.CSState` が `In` でないと、尾部もロックも動かせなくなります（1.3.1-a2 の不具合）。弾を戻した後に `LauncherState.ShellIn` で奥まで入れます。
+    - 発射器の形も Vault に残りません。`LauncherState.cs` が種類 `@Launcher` で持ちます（M72 の筒・フタ・安全装置・照準、リモートミサイルの電源、Carl Gustaf の尾部・ロック・弾の位置）。Carl Gustaf のハンドルを引いた状態は戻しません。
+    - mod の `SingleUseLauncher`（JerryAr の RPG-26 など）は、薬室が空で `fired` が false だと、発射後の演出（フタが飛ぶ、炎、耳鳴り）を流します。空のまま戻すときは、`LauncherState.MarkUsed` が `fired` を true にします。
     - `SetLoadedChambers` は先頭の薬室から詰めて込めるので、途中に空きがあると弾の位置がずれます。薬莢が 1 つでもあれば、StashBoard が元の位置に直します。薬莢がないときは、ずれたままです。
     - 薬室の `m_round` はプレハブそのものです。`m_round.Fire()` を呼ぶと、その弾がすべて撃ち終わった扱いになります。薬室の `Fire()` を使います。
     - 薬室とスピードローダーを直すのは、読み込んだ直後の 1 回だけです（`RestoreParts` の `again`）。後からもう一度直すと、その間に抜いた弾が増えます。

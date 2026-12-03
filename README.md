@@ -4,7 +4,7 @@ Grid stash board for H3VR, inspired by H3VR2 and Escape from Tarkov. Open it fro
 
 - Download / install: [Thunderstore](https://thunderstore.io/c/h3vr/p/AnNmann_1w2ef/StashBoard/) (use a mod manager such as Gale or r2modman)
 - Usage: see the Thunderstore page
-- Video: https://youtu.be/QU38dE35IAU
+- Videos: [Overview](https://youtu.be/QU38dE35IAU), [Vise](https://youtu.be/ASIbWTxnNLE), [AMMO](https://youtu.be/Zcp8jwuCI-k)
 
 ## Repository
 

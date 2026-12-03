@@ -3656,6 +3656,8 @@ namespace StashBoard
 
 		// Visible parts may reach this far past the item's colliders (meters); anything beyond is not part of its size
 		private const float PartMargin = 0.20f;
+		// A round in a chamber has no collider, and may stick out further (the warhead of an RPG-7, 45 cm)
+		private const float RoundMargin = 0.70f;
 
 		private static Bounds ComputeLocalBounds(Transform root, HashSet<GameObject> skip)
 		{
@@ -3675,7 +3677,13 @@ namespace StashBoard
 				if (!hasCore) { core = cb; hasCore = true; }
 				else core.Encapsulate(cb);
 			}
-			if (hasCore) core.Expand(PartMargin * 2f);
+			Bounds roundCore = core;
+			if (hasCore)
+			{
+				core.Expand(PartMargin * 2f);
+				roundCore.Expand(RoundMargin * 2f);
+				root.GetComponentsInChildren<FVRFireArmChamber>(false, _bufChambers);
+			}
 			bool any = false;
 			Bounds b = new Bounds(Vector3.zero, Vector3.zero);
 			root.GetComponentsInChildren<MeshFilter>(false, _bufMeshFilters);
@@ -3689,7 +3697,7 @@ namespace StashBoard
 				Matrix4x4 m = inv * mf.transform.localToWorldMatrix;
 				Bounds tb = TransformBounds(m, mf.sharedMesh.bounds);
 				if (tb.size.magnitude > 4f) continue; // laser beams and similar long effect meshes
-				if (hasCore && !ClipTo(ref tb, core)) continue;
+				if (hasCore && !ClipTo(ref tb, IsChambered(mf.transform) ? roundCore : core)) continue;
 				if (!any) { b = tb; any = true; }
 				else b.Encapsulate(tb);
 			}
@@ -3705,11 +3713,19 @@ namespace StashBoard
 				else b.Encapsulate(tb);
 			}
 			if (!any) b = new Bounds(Vector3.zero, Vector3.one * 0.1f);
-			_bufColliders.Clear(); _bufMeshFilters.Clear(); _bufSkinned.Clear(); // do not keep the item alive through them
+			_bufColliders.Clear(); _bufMeshFilters.Clear(); _bufSkinned.Clear(); _bufChambers.Clear(); // do not keep the item alive through them
 			return b;
 		}
 
+		/// <summary>The round shown in a chamber (of those in _bufChambers).</summary>
+		private static bool IsChambered(Transform t)
+		{
+			foreach (FVRFireArmChamber c in _bufChambers) if (c != null && c.ProxyRound == t) return true;
+			return false;
+		}
+
 		private static readonly List<Collider> _bufColliders = new List<Collider>();
+		private static readonly List<FVRFireArmChamber> _bufChambers = new List<FVRFireArmChamber>();
 		private static readonly List<MeshFilter> _bufMeshFilters = new List<MeshFilter>();
 		private static readonly List<SkinnedMeshRenderer> _bufSkinned = new List<SkinnedMeshRenderer>();
 		private static readonly List<MonoBehaviour> _bufBehaviours = new List<MonoBehaviour>();
@@ -5892,7 +5908,7 @@ namespace StashBoard
 		// ---------- options: ammo ----------
 
 
-		/// <summary>How many rounds a slot holds: H3VR = as many as can be palmed, EFT like = per caliber (AmmoStacks).</summary>
+		/// <summary>How many rounds a slot holds: H3VR = as many as can be palmed, EFT like = per caliber (AmmoStacks), 1 if they take more than one cell.</summary>
 		private int SlotMaxRounds(FVRFireArmRound r)
 		{
 			return MaxRoundsPerSlot(r, Group);
@@ -5906,7 +5922,36 @@ namespace StashBoard
 			float real = 1f; // how much smaller than real the round is shown (to measure calibers not in the list)
 			if (r != null && _displayedByObj.TryGetValue(r, out d) && d.OrigScale.x > 1e-4f) real = r.transform.lossyScale.x / d.OrigScale.x;
 			else if (r != null) real = r.transform.lossyScale.x;
-			return Mathf.Min(AmmoStacks.MaxPerSlot, AmmoStacks.For(r, real, r != null ? RoundName(r.RoundType) : null));
+			int n = Mathf.Min(AmmoStacks.MaxPerSlot, AmmoStacks.For(r, real, r != null ? RoundName(r.RoundType) : null));
+			return n > 1 && OverOneCell(r) ? 1 : n;
+		}
+
+		private static readonly Dictionary<int, bool> _overOneCell = new Dictionary<int, bool>(); // by caliber
+
+		/// <summary>One of these rounds takes more than one cell (at its real size; the same on every board).</summary>
+		private bool OverOneCell(FVRFireArmRound r)
+		{
+			bool over;
+			if (_overOneCell.TryGetValue((int)r.RoundType, out over)) return over;
+			float real = 1f; // how much smaller than real it is shown
+			foreach (Board b in All)
+			{
+				Displayed d;
+				if (b == null || !b._displayedByObj.TryGetValue(r, out d) || d.OrigScale.x <= 1e-4f) continue;
+				real = r.transform.lossyScale.x / d.OrigScale.x;
+				break;
+			}
+			Vector3 sz = SizeBounds(r, ComputeLocalBounds(r.transform)).size;
+			if (sz == Vector3.one * 0.1f) return false; // nothing of it visible now, so not measured: ask again later
+			sz /= Mathf.Max(0.01f, real);
+			float a = Mathf.Max(sz.x, Mathf.Max(sz.y, sz.z)), c = Mathf.Min(sz.x, Mathf.Min(sz.y, sz.z));
+			int w, h;
+			string src;
+			StashBoardPlugin.Sizes.GetFootprint(r.ObjectWrapper, a, sz.x + sz.y + sz.z - a - c, c, true, 0, false, _cs, _edge, out w, out h, out src);
+			over = w * h > 1;
+			_overOneCell[(int)r.RoundType] = over;
+			if (over) StashBoardPlugin.Detail("Ammo: " + r.RoundType + " (" + src + ") takes " + w + "x" + h + " cells, so it is not stacked with EFT like.");
+			return over;
 		}
 
 		/// <summary>Rounds stored in a slot (the round itself + the rest), from the data (the shown stack may show fewer).</summary>
@@ -5945,7 +5990,7 @@ namespace StashBoard
 			reason = null;
 			if (t == null || tr == null || held == null || tr == held) return false;
 			if (tr.RoundType != held.RoundType) return false;
-			if (Group.AmmoMode != 0 ? SlotMaxRounds(tr) <= 1 : (!tr.isPalmable || tr.MaxPalmedAmount <= 1)) { reason = L("These rounds cannot be stacked", "この弾はまとめられません"); return false; }
+			if (SlotMaxRounds(tr) <= 1) { reason = L("These rounds cannot be stacked", "この弾はまとめられません"); return false; }
 			if (tr.IsSpent || held.IsSpent) { reason = L("Spent rounds are not stacked", "撃ち終わった弾はまとめません"); return false; }
 			if (SlotFree(t, tr) <= 0) { reason = L("Stack is full (", "このマスは満杯です（") + DataCount(t) + "/" + SlotMaxRounds(tr) + L(")", "）"); return false; }
 			return true;
@@ -8007,7 +8052,7 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// Rounds in it now: magazine / clip / speedloader "17"; gun "1+17" (chambered + magazine), "17" with an empty chamber,
+		/// Rounds in it now: magazine / clip / speedloader "17"; tank or battery "35%"; gun "1+17" (chambered + magazine), "17" with an empty chamber,
 		/// "1+0" without a magazine; guns without magazines (revolvers ...) the loaded chambers. Null for anything else.
 		/// </summary>
 		private static string LoadedOf(FVRPhysicalObject o)
@@ -8017,7 +8062,7 @@ namespace StashBoard
 				MinigunBox box = BoxOf(o);
 				if (box != null) return box.IsInfinite ? "\u221E" : Mathf.Max(0, box.NumBulletsLeft).ToString();
 				FVRFireArmMagazine mag = o as FVRFireArmMagazine;
-				if (mag != null) return mag.IsInfinite ? "\u221E" : mag.m_numRounds.ToString();
+				if (mag != null) return mag.IsInfinite ? "\u221E" : ItemState.FuelText(mag) ?? mag.m_numRounds.ToString();
 				FVRFireArmClip clip = o as FVRFireArmClip;
 				if (clip != null) return clip.m_numRounds.ToString();
 				Speedloader sl = o as Speedloader;
@@ -8035,7 +8080,7 @@ namespace StashBoard
 					if (chs != null) foreach (FVRFireArmChamber c in chs) if (c != null && c.IsFull && !c.IsSpent) ch++;
 					if (fa.Magazine != null)
 					{
-						string m = fa.Magazine.IsInfinite ? "\u221E" : fa.Magazine.m_numRounds.ToString();
+						string m = fa.Magazine.IsInfinite ? "\u221E" : ItemState.FuelText(fa.Magazine) ?? fa.Magazine.m_numRounds.ToString();
 						return ch > 0 ? ch + "+" + m : m;
 					}
 					if (fa.UsesMagazines) return ch > 0 ? ch + "+0" : null; // no magazine, empty chamber: nothing
@@ -8098,14 +8143,16 @@ namespace StashBoard
 		{
 			int box = ItemState.StoredBoxRounds(e.Parts);
 			if (box >= 0) return box.ToString(CultureInfo.InvariantCulture);
+			string fuel = ItemState.StoredFuel(e.Parts);
+			if (fuel != null) return fuel;
 			VaultFile vf = JsonUtility.FromJson<VaultFile>(e.VaultJson);
 			if (vf == null || vf.Objects == null || vf.Objects.Count == 0 || vf.Objects[0].Elements == null || vf.Objects[0].Elements.Count == 0) return null;
 			List<VaultElement> els = vf.Objects[0].Elements;
 			VaultElement root = els[0];
 			int inMag = root.LoadedRoundsInMag != null ? root.LoadedRoundsInMag.Count : 0;
-			int spent = ItemState.StoredSpent(e.Parts);
-			if (root.Type != "firearm") return Mathf.Max(0, inMag - spent).ToString(CultureInfo.InvariantCulture);
-			int ch = Mathf.Max(0, (root.LoadedRoundsInChambers != null ? root.LoadedRoundsInChambers.Count : 0) - spent);
+			if (root.Type != "firearm") return Mathf.Max(0, inMag - ItemState.StoredSpent(e.Parts)).ToString(CultureInfo.InvariantCulture);
+			int ch = ItemState.StoredLive(e.Parts);
+			if (ch < 0) ch = root.LoadedRoundsInChambers != null ? root.LoadedRoundsInChambers.Count : 0;
 			FVRObject fo = LookupObject(e.ItemID);
 			int mag = inMag > 0 || (fo != null && fo.TagFirearmFeedOption != null && fo.TagFirearmFeedOption.Contains(FVRObject.OTagFirearmFeedOption.InternalMag)) ? inMag : -1;
 			foreach (VaultElement m in els)
@@ -8117,7 +8164,7 @@ namespace StashBoard
 		/// <summary>Rounds in it / most it takes: 17/30, a gun 1+17/30.</summary>
 		private static string OutOf(string loaded, int capacity)
 		{
-			return capacity > 0 && loaded.IndexOf('\u221E') < 0 ? loaded + "/" + capacity.ToString(CultureInfo.InvariantCulture) : loaded;
+			return capacity > 0 && loaded.IndexOf('\u221E') < 0 && !loaded.EndsWith("%") ? loaded + "/" + capacity.ToString(CultureInfo.InvariantCulture) : loaded;
 		}
 
 		/// <summary>Caliber of a gun, magazine, clip, speedloader or cartridge, as the game names it. Null for anything else.</summary>
@@ -10147,7 +10194,7 @@ namespace StashBoard
 			Displayed d;
 			if (!ShownHereOrThere(under, out d)) return false;
 			FVRFireArmRound r = d.Obj as FVRFireArmRound;
-			if (r == null || r.RoundType != type || r.IsSpent || (Group.AmmoMode == 0 && !r.isPalmable) || SlotFree(under, r) <= 0) return false;
+			if (r == null || r.RoundType != type || r.IsSpent || SlotFree(under, r) <= 0) return false;
 			if (!_displayed.ContainsKey(under.Id) && !BringHere(under)) return false; // from another board
 			target = r;
 			return true;

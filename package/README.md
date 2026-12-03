@@ -2,9 +2,9 @@
 
 A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns, magazines, ammo and gear on a board instead of gun racks: they come back exactly as you stored them, and items on pages you are not looking at are not spawned, so they cost your PC nothing.
 
-![StashBoard](https://i.imgur.com/lrGad4Q.png)
+![StashBoard](https://i.imgur.com/iZaf9IC.jpeg)
 
-## ▶ [Watch the video](https://youtu.be/QU38dE35IAU)
+## ▶ Videos: [Overview](https://youtu.be/QU38dE35IAU) | [Vise](https://youtu.be/ASIbWTxnNLE) | [AMMO](https://youtu.be/Zcp8jwuCI-k)
 
 > **Requires** [Sodalite](https://thunderstore.io/c/h3vr/p/nrgill28/Sodalite/) 1.5.2 or later.
 > **All your mod profiles share one stash:** use the same StashBoard version in every profile (see [Your data](#your-data)).
@@ -27,14 +27,14 @@ A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns,
 - **Modular Workshop guns** come back with every part on the mount it was stored on, even if the gun's list of mounts has changed since.
 - **Your own layout:** columns, rows and the size of the whole board, from a wall of guns to a small box.
 - **Table** under the board for items you are working on; they move with it.
-- **Vise** at the table's edge that holds a Modular Workshop platform, so you can build a gun next to your stash.
+- **Vise** at the table's edge that holds a Modular Workshop platform, so you can build a gun next to your stash ([video](https://youtu.be/ASIbWTxnNLE)).
 - **Side panel:** another page at hand (SIDE PAGE), your loose rounds (AMMO) and the items you deleted (DELETED). See [Side panel](#side-panel).
 - **Ammo stacks:** choose how many rounds one cell holds.
 - **More than one board** at a time.
 - **Fast pages:** preloading, pages kept ready and icons for heavy items, adjustable to your PC.
 - **Comes back with your scene save**, and the board's help texts can be shown in English or Japanese.
 
-Each card shows the item's name (top right), caliber (bottom left) and rounds (bottom right): how many are in a stack, or how full a magazine or gun is, like `17/30` (`1+17/30`: one more in the chamber).
+Each card shows the item's name (top right), caliber (bottom left) and rounds (bottom right): how many are in a stack, or how full a magazine or gun is, like `17/30` (`1+17/30`: one more in the chamber). Fuel tanks and batteries show a percentage, like `35%`.
 
 ## Controls
 
@@ -70,6 +70,8 @@ Four tabs on the panel right of the grid. It starts with **OFF** each time you o
 
 ### AMMO
 
+▶ [Video](https://youtu.be/Zcp8jwuCI-k)
+
 | To | Do this |
 |---|---|
 | Find rounds | Choose the set and the caliber at the top. |
@@ -101,7 +103,7 @@ Gear button, top right. Every setting has a **(?)**: point at it to see what it 
 |---|---|
 | **SIZE** | Columns, Rows, Board size. Press **APPLY** to use them. |
 | **TABLE** | Table on / off, Length, Depth, Height, Toward you. |
-| **AMMO** | Rounds per cell. **H3VR**: as many as you can hold in one hand (5.56x45mm: 11). **EFT LIKE**: by caliber (5.56x45mm: 80, 9x19mm: 100, 12 gauge: 25 ...). **ALL 999**: 999 of anything. |
+| **AMMO** | Rounds per cell. **H3VR**: as many as you can hold in one hand (5.56x45mm: 11). **EFT LIKE**: by caliber (5.56x45mm: 80, 9x19mm: 100, 12 gauge: 25 ...); a round that takes more than one cell is not stacked. **ALL 999**: 999 of anything. |
 
 ### UNIVERSAL OPTIONS (the same for all sets and profiles)
 

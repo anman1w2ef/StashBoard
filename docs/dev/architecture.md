@@ -33,6 +33,7 @@
 | ModNames.cs | 部品がどの mod のものかを覚える（`modnames.json`）。「Missing mod」の表示に使う |
 | MountFix.cs | Vault の「何番目のマウント」がずれる問題の補正（Modular Workshop、Universal Muzzle Attachment Point） |
 | BreakOpen.cs | 中折れ式の銃の開き具合を保存して戻す。ボードに出ている間は、開いた銃身を止める（BreakHold） |
+| LauncherState.cs | 発射器の形を保存して戻す（M72 の筒など、リモートミサイルの電源、Carl Gustaf の尾部と弾の位置） |
 | RoundFix.cs | ストリッパークリップとスピードローダーの弾を、保存したとおりに戻す（StashBoard 自身の読み込み中だけ） |
 | SpawnerIdShim.cs | ItemSpawnerID のない mod 部品が読み込みで消えるのを防ぐ（StashBoard 自身の読み込み中だけ） |
 | VaultCompare.cs | 出しているアイテムが保存内容から変わったか（位置は 2 mm / 約 0.6 度の誤差まで同じとみなす） |

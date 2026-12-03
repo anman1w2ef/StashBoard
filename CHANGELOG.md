@@ -2,6 +2,20 @@
 
 Newest first. Dates are the Thunderstore upload dates (JST).
 
+## 1.3.1 - 2026-12-04
+
+### Fixed
+
+- **Rockets held by the handful:** taking RPG-7, Panzerfaust 3 or M72 rockets out of the AMMO tab or a cell could put up to 6 of them into one hand. You now get one at a time, as in the game itself. With Rounds per cell **H3VR**, a cell now holds one of them.
+  - Also fixed: guided missiles, Meat Fortress microrockets and mod rounds that the game does not let you collect in one hand.
+  - Stacks you already have stay as they are. Take the rockets out one by one.
+- **Used launchers came back ready to fire:** a fired M72 or Stinger taken out of the stash or DELETED was loaded again. It now stays used. Ones stored or deleted before this version still come back loaded once.
+- **Loaded launchers came back empty:** the round in an RPG-7, Carl Gustaf, RGM-40, remote missile launcher, potato cannon, Meat Fortress rocket launcher and similar was lost when you stored the launcher. It is now kept.
+- **Launchers folded up by themselves:** an extended M72, a remote missile launcher that is switched on and an open Carl Gustaf now come back that way.
+- **Loaded RPG-7:** the whole warhead now counts toward its size. Before, the part more than 20 cm past the launcher did not, so it took one cell too few. One already on a board keeps its size until you store it again.
+- **Fuel tanks and batteries came back full:** flamethrower tanks, the Stinger's battery and the laser pistol's cells now keep what is left. Their cards show it as a percentage, like **35%** (before: always 0).
+- **EFT LIKE:** a round that takes more than one cell is no longer stacked. This affects only large mod calibers; the game's own rockets were already one per place.
+
 ## 1.3.0 - 2026-12-03
 
 ### Added

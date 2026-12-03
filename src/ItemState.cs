@@ -16,7 +16,11 @@ namespace StashBoard
 	/// - that a round was fired: the Vault format only keeps its kind, so a casing came back as a live round. Also for the
 	///   casings in a speedloader (drums of revolving shotguns, moon clips) and in the chambers of revolvers and break-action guns,
 	///   and for all of these in the slots of a bag;
-	/// - that a break-action gun is open, and how far (BreakOpen.cs).
+	/// - what is in the chambers of launchers the Vault format does not keep them of (RPG-7, Carl Gustaf ...), and that a weapon
+	///   which comes loaded was used (M72, Stinger): it came back loaded;
+	/// - that a break-action gun is open, and how far (BreakOpen.cs);
+	/// - how a launcher is folded out (LauncherState.cs);
+	/// - the fuel left in a tank or battery (flamethrowers, Stinger, laser pistol): it came back full.
 	/// </summary>
 	public static class ItemState
 	{
@@ -40,7 +44,7 @@ namespace StashBoard
 			if (n == "MovableWeaponPart" || n == "MovableObjectPart" || n == "ShotgunMoveableStock" || n == "FlipSight" || n == "AR15HandleSightFlipper") return true;
 			if (n == "MinigunBox") return true; // only its round count (CaptureParts)
 			if (n == "FVRFireArmRound" || n == "Speedloader" || n == ChambersType) return true; // only casings (CaptureParts)
-			if (n == BreakOpen.PartType) return true;
+			if (n == BreakOpen.PartType || n == LauncherState.PartType || n == FuelType) return true;
 			if (n.IndexOf("Folder", StringComparison.OrdinalIgnoreCase) >= 0) return false;
 			return n.IndexOf("Fold", StringComparison.OrdinalIgnoreCase) >= 0;
 		}
@@ -90,6 +94,9 @@ namespace StashBoard
 				if (chambers != null) list.Add(chambers);
 				PartState open = BreakOpen.Capture(root);
 				if (open != null) list.Add(open);
+				PartState launcher = LauncherState.Capture(root); // after the chambers
+				if (launcher != null) list.Add(launcher);
+				foreach (PartState fuel in CaptureFuel(root)) list.Add(fuel);
 				foreach (MonoBehaviour mb in root.GetComponentsInChildren<MonoBehaviour>(true))
 				{
 					if (mb == null) continue;
@@ -224,6 +231,92 @@ namespace StashBoard
 			}
 		}
 
+		// ---------- fuel ----------
+
+		// Type of the stored state of a tank or battery. Not a script's name ('@').
+		private const string FuelType = "@Fuel";
+		private const string FuelKey = "f:Fuel=", FullKey = "f:Full=", TankKey = "s:Tank=";
+
+		// What the magazine had when it was made (its Awake), private
+		private static readonly FieldInfo StartingFuel = typeof(FVRFireArmMagazine).GetField("m_startingFuel", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+		/// <summary>What the tank or battery holds when full; 0 for a magazine with rounds.</summary>
+		private static float FullFuel(FVRFireArmMagazine m)
+		{
+			if (m == null || StartingFuel == null || m.RoundType != FireArmRoundType.aFlameThrowerFuel) return 0f;
+			return Mathf.Max(0f, (float)StartingFuel.GetValue(m));
+		}
+
+		private static string Percent(float left, float full)
+		{
+			return Mathf.Clamp(Mathf.CeilToInt(left / full * 100f - 0.001f), 0, 100).ToString(Inv) + "%";
+		}
+
+		/// <summary>How full a tank or battery is, like "35%"; null for a magazine with rounds.</summary>
+		public static string FuelText(FVRFireArmMagazine m)
+		{
+			float full = FullFuel(m);
+			return full > 0f ? Percent(m.FuelAmountLeft, full) : null;
+		}
+
+		/// <summary>The same for a stored item (its own tank, or the one in the gun); null if none is known.</summary>
+		public static string StoredFuel(List<PartState> parts)
+		{
+			if (parts != null)
+				foreach (PartState ps in parts)
+				{
+					float left, full;
+					if (ps != null && ps.Type == FuelType && string.IsNullOrEmpty(ps.Path) && FuelOf(ps.Values, out left, out full)) return Percent(left, full);
+				}
+			return null;
+		}
+
+		private static string ValueOf(List<string> values, string key)
+		{
+			if (values != null)
+				foreach (string s in values)
+					if (s != null && s.StartsWith(key, StringComparison.Ordinal)) return s.Substring(key.Length);
+			return null;
+		}
+
+		private static bool FuelOf(List<string> values, out float left, out float full)
+		{
+			full = 0f;
+			string a = ValueOf(values, FuelKey), b = ValueOf(values, FullKey);
+			return float.TryParse(a ?? "", NumberStyles.Float, Inv, out left) && float.TryParse(b ?? "", NumberStyles.Float, Inv, out full) && full > 0f;
+		}
+
+		/// <summary>Every tank or battery that is the item, or is in it. Also full ones, so that icons can show it.</summary>
+		private static List<PartState> CaptureFuel(FVRPhysicalObject root)
+		{
+			List<PartState> list = new List<PartState>();
+			foreach (FVRFireArmMagazine m in root.GetComponentsInChildren<FVRFireArmMagazine>(true))
+			{
+				float full = FullFuel(m);
+				if (full <= 0f) continue;
+				PartState ps = new PartState { Path = "", Type = FuelType, Index = 0 };
+				ps.Values.Add(FuelKey + F(Mathf.Max(0f, m.FuelAmountLeft)));
+				ps.Values.Add(FullKey + F(full));
+				ps.Values.Add(TankKey + RelPath(root.transform, m.transform));
+				list.Add(ps);
+			}
+			return list;
+		}
+
+		/// <summary>False: the tank is not there. Later than the first time, only one that is still full (it came in late).</summary>
+		private static bool RestoreFuel(FVRPhysicalObject root, List<string> values, bool again)
+		{
+			float left, full;
+			string path = ValueOf(values, TankKey);
+			if (path == null || !FuelOf(values, out left, out full)) return false;
+			Transform t = path.Length == 0 ? root.transform : root.transform.Find(path);
+			FVRFireArmMagazine m = t != null ? t.GetComponent<FVRFireArmMagazine>() : null;
+			float now = FullFuel(m);
+			if (now <= 0f) return false;
+			if (!again || m.FuelAmountLeft >= now) m.FuelAmountLeft = Mathf.Min(left, now);
+			return true;
+		}
+
 		// ---------- casings in a gun's chambers ----------
 
 		// Type of the stored state of a gun's chambers. Not a script's name ('@'): it belongs to the gun, whatever its class is called.
@@ -267,6 +360,21 @@ namespace StashBoard
 			return n;
 		}
 
+		/// <summary>Live rounds in a stored gun's chambers, if its state lists them (the Vault data may not); -1: it does not.</summary>
+		public static int StoredLive(List<PartState> parts)
+		{
+			if (parts != null)
+				foreach (PartState ps in parts)
+				{
+					string[] marks = ps != null && ps.Type == ChambersType && string.IsNullOrEmpty(ps.Path) ? ChamberMarks(ps.Values) : null;
+					if (marks == null) continue;
+					int n = 0;
+					foreach (string m in marks) if (m.Length > 1 && m[0] == 'L') n++;
+					return n;
+				}
+			return -1;
+		}
+
 		/// <summary>Rounds in a stored M134 box (or in the one of a stored M134); -1: there is none.</summary>
 		public static int StoredBoxRounds(List<PartState> parts)
 		{
@@ -294,23 +402,58 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// Every chamber of a gun with a casing in it, as for speedloaders. Null if nothing in it was fired. All chambers: the
-		/// game's loader fills them from the first one on, so with an empty one in between the rounds move up.
+		/// Guns the game keeps no chambers of at all (no GetChamberRoundList): they came back empty, the M72 loaded. Only simple
+		/// ones: not those with a cylinder or other state of their own that has to match, and not mortars (a round that gets into
+		/// the tube may go off).
+		/// </summary>
+		private static bool ChambersForgotten(FVRFireArm fa)
+		{
+			return fa is M72 || fa is RPG7 || fa is CarlGustaf || fa is RGM40 || fa is RemoteMissileLauncher || fa is FBlockPistol
+				|| fa is MF2_RL || fa is PotatoGun;
+		}
+
+		// Chambers of guns that come loaded (M72, and mods): the game fills them when the gun appears (its Start), whatever was
+		// stored. RestoreChambers turns that off on the gun it restores, and remembers here that it was on. By instance.
+		private static readonly HashSet<int> _comesLoaded = new HashSet<int>();
+
+		private static readonly FieldInfo HasMissile = typeof(StingerLauncher).GetField("m_hasMissile", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+		private static bool ComesLoaded(FVRFireArmChamber c)
+		{
+			return c != null && (c.DoesAutoChamber || _comesLoaded.Contains(c.GetInstanceID()));
+		}
+
+		/// <summary>
+		/// Every chamber of a gun with a casing in it, as for speedloaders, or whose chambers the game does not keep or fills by
+		/// itself. Null if the game brings it back as it is. All chambers: the game's loader fills them from the first one on, so
+		/// with an empty one in between the rounds move up.
 		/// </summary>
 		private static PartState CaptureChambers(FVRPhysicalObject root)
 		{
 			FVRFireArm fa = root as FVRFireArm;
-			if (fa == null || !ListsCasings(fa)) return null;
-			List<FVRFireArmChamber> chs = fa.GetChambers();
-			if (chs == null) return null;
+			if (fa == null) return null;
 			bool any = false;
 			List<string> l = new List<string>();
-			foreach (FVRFireArmChamber c in chs)
+			StingerLauncher stinger = fa as StingerLauncher;
+			if (stinger != null)
 			{
-				FVRFireArmRound r = c != null && c.IsFull ? c.GetRound() : null;
-				if (r == null) { l.Add("-"); continue; }
-				if (c.IsSpent) any = true; // only counts while full: emptying a chamber does not reset it
-				l.Add(ChamberMark(c.IsSpent, r.RoundClass));
+				// no chamber, only a missile that is there or not
+				if (HasMissile == null) return null;
+				any = !(bool)HasMissile.GetValue(stinger);
+				l.Add("-");
+			}
+			else
+			{
+				List<FVRFireArmChamber> chs = fa.GetChambers();
+				if (chs == null) return null;
+				bool forgotten = ChambersForgotten(fa), casings = forgotten || ListsCasings(fa);
+				foreach (FVRFireArmChamber c in chs)
+				{
+					FVRFireArmRound r = c != null && c.IsFull ? c.GetRound() : null;
+					bool spent = r != null && c.IsSpent; // only counts while full: emptying a chamber does not reset it
+					if ((spent && casings) || (r != null && forgotten) || ((r == null || spent) && ComesLoaded(c))) any = true;
+					l.Add(r == null ? "-" : ChamberMark(spent, r.RoundClass));
+				}
 			}
 			if (!any) return null;
 			PartState ps = new PartState { Path = "", Type = ChambersType, Index = 0 };
@@ -320,13 +463,27 @@ namespace StashBoard
 
 		private static void RestoreChambers(FVRFireArm fa, List<string> values)
 		{
-			List<FVRFireArmChamber> chs = fa.GetChambers();
 			string[] st = ChamberMarks(values);
+			StingerLauncher stinger = fa as StingerLauncher;
+			if (stinger != null)
+			{
+				if (st == null || st.Length != 1 || st[0] != "-") return;
+				if (HasMissile == null) return;
+				HasMissile.SetValue(stinger, false); // as after firing
+				if (stinger.MissileDisplay != null) stinger.MissileDisplay.SetActive(false);
+				return;
+			}
+			List<FVRFireArmChamber> chs = fa.GetChambers();
 			if (chs == null || st == null || st.Length != chs.Count) return; // another number of chambers than stored: left as loaded
 			for (int i = 0; i < st.Length; i++)
 			{
 				FVRFireArmChamber c = chs[i];
 				if (c == null) continue;
+				if (c.DoesAutoChamber)
+				{
+					_comesLoaded.Add(c.GetInstanceID());
+					c.DoesAutoChamber = false; // its Start may still come, and would load it again
+				}
 				bool spent;
 				FireArmRoundClass cls;
 				if (!ReadMark(st[i], out spent, out cls))
@@ -339,6 +496,9 @@ namespace StashBoard
 				if (r == null || r.RoundClass != cls || (c.IsSpent && !spent)) c.Autochamber(cls);
 				if (spent) c.Fire(); // only marks it fired and shows the casing
 			}
+			LauncherState.MarkUsed(fa, chs);
+			CarlGustaf carl = fa as CarlGustaf;
+			if (carl != null) LauncherState.ShellIn(carl); // else it counts as half in, and the tail cannot be opened
 		}
 
 		// ---------- casings in a bag's slots ----------
@@ -382,7 +542,7 @@ namespace StashBoard
 			return o.ObjectWrapper != null && o.ObjectWrapper.ItemID != null ? o.ObjectWrapper.ItemID : "";
 		}
 
-		/// <summary>Casings, speedloaders and guns with casings in them, in the slots of a bag. Only the casings are kept of these.</summary>
+		/// <summary>Casings, speedloaders with casings in them, and guns' chambers (as for a gun by itself), and the fuel in tanks, in the slots of a bag. Only these are kept of them.</summary>
 		private static void CaptureInside(FVRPhysicalObject root, List<PartState> list)
 		{
 			foreach (KeyValuePair<string, FVRPhysicalObject> kv in Inside(root))
@@ -390,10 +550,14 @@ namespace StashBoard
 				PartState ps = null;
 				if (kv.Value is FVRFireArm) ps = CaptureChambers(kv.Value);
 				else if ((kv.Value is FVRFireArmRound || kv.Value is Speedloader) && IsMovingPart(kv.Value.GetType())) ps = CaptureCasings(kv.Value);
-				if (ps == null) continue;
-				ps.Path = kv.Key;
-				ps.Values.Add(ItemKey + ItemIdOf(kv.Value));
-				list.Add(ps);
+				List<PartState> all = kv.Value is FVRFireArmMagazine || kv.Value is FVRFireArm ? CaptureFuel(kv.Value) : new List<PartState>();
+				if (ps != null) all.Add(ps);
+				foreach (PartState s in all)
+				{
+					s.Path = kv.Key;
+					s.Values.Add(ItemKey + ItemIdOf(kv.Value));
+					list.Add(s);
+				}
 			}
 		}
 
@@ -402,6 +566,7 @@ namespace StashBoard
 		{
 			FVRPhysicalObject c;
 			if (!inside.TryGetValue(ps.Path, out c) || c == null || !ps.Values.Contains(ItemKey + ItemIdOf(c))) return false;
+			if (ps.Type == FuelType) return RestoreFuel(c, ps.Values, again);
 			FVRFireArm gun = c as FVRFireArm;
 			if (ps.Type == ChambersType)
 			{
@@ -449,6 +614,16 @@ namespace StashBoard
 						if (ba == null) continue;
 						found++;
 						if (!again) BreakOpen.Restore(ba, ps.Values);
+						continue;
+					}
+					if (ps.Type == FuelType)
+					{
+						if (RestoreFuel(root, ps.Values, again)) found++;
+						continue;
+					}
+					if (ps.Type == LauncherState.PartType)
+					{
+						if (again || LauncherState.Restore(root, ps.Values)) found++;
 						continue;
 					}
 					Transform t = string.IsNullOrEmpty(ps.Path) ? root.transform : root.transform.Find(ps.Path);
@@ -693,10 +868,19 @@ namespace StashBoard
 			return r == null ? 0 : 1 + (r.ProxyRounds != null ? r.ProxyRounds.Count : 0);
 		}
 
+		/// <summary>
+		/// Several of them can be held in one hand. The game adds only rounds with this tag to the ones in the hand; without it
+		/// isPalmable and MaxPalmedAmount are just the defaults (true, 5): RPG-7, Panzerfaust 3, M72 and other rockets.
+		/// </summary>
+		public static bool CanPalm(FVRFireArmRound r)
+		{
+			return r != null && r.isPalmable && r.MaxPalmedAmount > 1 && r.CompareTag("FVRFireArmRound");
+		}
+
 		/// <summary>How many rounds a stack of this round can hold (the same limit as palming them in the hand).</summary>
 		public static int StackMax(FVRFireArmRound r)
 		{
-			return r == null ? 0 : Mathf.Max(1, r.MaxPalmedAmount + 1);
+			return r == null ? 0 : CanPalm(r) ? r.MaxPalmedAmount + 1 : 1;
 		}
 
 		/// <summary>Take the last round off a stack (not the round itself). Returns its class / item, or false if it has no others.</summary>

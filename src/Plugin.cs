@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.3.0";
+		public const string Version = "1.3.1";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.3.0";
+		public const string VersionLabel = "1.3.1";
 		public static readonly bool IsTest = VersionLabel != Version;
 
 		internal static ManualLogSource Log;
