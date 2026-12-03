@@ -4,7 +4,7 @@ H3VR（Hot Dogs, Horseshoes & Hand Grenades）用の BepInEx 5 プラグイン�
 
 - 公開先：Thunderstore の `AnNmann_1w2ef/StashBoard`、GitHub の `anman1w2ef/StashBoard`（MIT）
 - 依存：Sodalite 1.5.2 以降（`[BepInDependency("nrgill28.Sodalite")]`）
-- 公開済みの最新版は 1.3.0（2026-12-03）です。予定は `docs/dev/roadmap.md` にあります。
+- 公開済みの最新版は 1.3.1（2026-12-04）です。予定は `docs/dev/roadmap.md` にあります。
 
 作業の進め方と本人との約束事は `CLAUDE.local.md` にあります（必ず従うこと）。
 
