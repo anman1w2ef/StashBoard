@@ -12,7 +12,11 @@ namespace StashBoard
 	/// - moving parts such as folding stocks (vanilla FVRFoldingStockXAxis / YAxis, and mod scripts with "Fold" in their name):
 	///   their own fields and the pose of the pieces they move;
 	/// - the rounds left in an M134 ammo box (MinigunBox counts them itself; the Vault format only keeps the 10 it shows);
-	/// - rounds held together as a stack (palmed rounds).
+	/// - rounds held together as a stack (palmed rounds);
+	/// - that a round was fired: the Vault format only keeps its kind, so a casing came back as a live round. Also for the
+	///   casings in a speedloader (drums of revolving shotguns, moon clips) and in the chambers of revolvers and break-action guns,
+	///   and for all of these in the slots of a bag;
+	/// - that a break-action gun is open, and how far (BreakOpen.cs).
 	/// </summary>
 	public static class ItemState
 	{
@@ -35,6 +39,8 @@ namespace StashBoard
 			if (string.IsNullOrEmpty(n)) return false;
 			if (n == "MovableWeaponPart" || n == "MovableObjectPart" || n == "ShotgunMoveableStock" || n == "FlipSight" || n == "AR15HandleSightFlipper") return true;
 			if (n == "MinigunBox") return true; // only its round count (CaptureParts)
+			if (n == "FVRFireArmRound" || n == "Speedloader" || n == ChambersType) return true; // only casings (CaptureParts)
+			if (n == BreakOpen.PartType) return true;
 			if (n.IndexOf("Folder", StringComparison.OrdinalIgnoreCase) >= 0) return false;
 			return n.IndexOf("Fold", StringComparison.OrdinalIgnoreCase) >= 0;
 		}
@@ -80,6 +86,10 @@ namespace StashBoard
 			if (root == null) return list;
 			try
 			{
+				PartState chambers = CaptureChambers(root);
+				if (chambers != null) list.Add(chambers);
+				PartState open = BreakOpen.Capture(root);
+				if (open != null) list.Add(open);
 				foreach (MonoBehaviour mb in root.GetComponentsInChildren<MonoBehaviour>(true))
 				{
 					if (mb == null) continue;
@@ -93,6 +103,13 @@ namespace StashBoard
 						bs.Index = Array.IndexOf(mb.GetComponents(t), mb);
 						bs.Values.Add("i:NumBulletsLeft=" + box.NumBulletsLeft.ToString(Inv));
 						list.Add(bs);
+						continue;
+					}
+					if (mb is FVRFireArmRound || mb is Speedloader)
+					{
+						// a casing / a speedloader with casings in it; nothing to keep for live rounds
+						PartState cs = mb.transform == root.transform ? CaptureCasings(mb) : null;
+						if (cs != null) list.Add(cs);
 						continue;
 					}
 					PartState ps = new PartState { Path = RelPath(root.transform, mb.transform), Type = t.Name };
@@ -140,21 +157,269 @@ namespace StashBoard
 			{
 				StashBoardPlugin.Log.LogWarning("Could not read moving parts of " + root.name + ": " + ex.Message);
 			}
+			try { CaptureInside(root, list); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Could not read the casings inside " + root.name + ": " + ex.Message); }
 			return list;
 		}
 
 		private static string F(float v) { return v.ToString("R", Inv); }
 
-		/// <summary>Put moving parts back the way they were stored. Returns how many of the stored parts were found.</summary>
-		public static int RestoreParts(FVRPhysicalObject root, List<PartState> parts)
+		/// <summary>
+		/// A fired round, or every chamber of a speedloader with fired rounds in it: "-" empty, "L3" live, "S3" fired (3 = the
+		/// kind of round). All chambers, not only the fired ones: the game's loader does not keep which chamber a round was in.
+		/// Null if nothing in it was fired.
+		/// </summary>
+		private static PartState CaptureCasings(MonoBehaviour mb)
+		{
+			FVRFireArmRound round = mb as FVRFireArmRound;
+			string val = null;
+			if (round != null)
+			{
+				if (round.IsSpent) val = "b:Spent=1";
+			}
+			else
+			{
+				Speedloader sl = mb as Speedloader;
+				if (sl == null || sl.Chambers == null) return null;
+				bool any = false;
+				List<string> l = new List<string>();
+				foreach (SpeedloaderChamber c in sl.Chambers)
+				{
+					if (c == null || !c.IsLoaded) { l.Add("-"); continue; }
+					if (c.IsSpent) any = true;
+					l.Add(ChamberMark(c.IsSpent, c.LoadedClass));
+				}
+				if (any) val = ChambersKey + string.Join(",", l.ToArray());
+			}
+			if (val == null) return null;
+			PartState ps = new PartState { Path = "", Type = mb.GetType().Name, Index = Array.IndexOf(mb.GetComponents(mb.GetType()), mb) };
+			ps.Values.Add(val);
+			return ps;
+		}
+
+		private static void RestoreCasings(MonoBehaviour target, List<string> values)
+		{
+			FVRFireArmRound round = target as FVRFireArmRound;
+			if (round != null)
+			{
+				if (values.Contains("b:Spent=1") && !round.IsSpent) round.Fire(); // only marks it fired and shows the casing
+				return;
+			}
+			Speedloader sl = target as Speedloader;
+			if (sl == null || sl.Chambers == null) return;
+			string[] st = ChamberMarks(values);
+			if (st == null || st.Length != sl.Chambers.Count) return; // not the speedloader it was stored as: left as loaded
+			for (int i = 0; i < st.Length; i++)
+			{
+				SpeedloaderChamber c = sl.Chambers[i];
+				if (c == null) continue;
+				bool spent;
+				FireArmRoundClass cls;
+				bool loaded = ReadMark(st[i], out spent, out cls);
+				if (c.IsLoaded == loaded && (!loaded || (c.IsSpent == spent && c.LoadedClass == cls))) continue;
+				if (!loaded) { c.IsSpent = false; c.Unload(); }
+				else if (spent) c.LoadEmpty(cls, false);
+				else c.Load(cls, false);
+				c.UpdateViz();
+			}
+		}
+
+		// ---------- casings in a gun's chambers ----------
+
+		// Type of the stored state of a gun's chambers. Not a script's name ('@'): it belongs to the gun, whatever its class is called.
+		private const string ChambersType = "@Chambers";
+		private const string ChambersKey = "c:Chambers=";
+
+		private static string ChamberMark(bool spent, FireArmRoundClass cls)
+		{
+			return (spent ? "S" : "L") + ((int)cls).ToString(Inv);
+		}
+
+		/// <summary>False: the chamber was empty.</summary>
+		private static bool ReadMark(string mark, out bool spent, out FireArmRoundClass cls)
+		{
+			int n = 0;
+			bool loaded = mark.Length > 1 && int.TryParse(mark.Substring(1), NumberStyles.Integer, Inv, out n);
+			spent = loaded && mark[0] == 'S';
+			cls = (FireArmRoundClass)n;
+			return loaded;
+		}
+
+		private static string[] ChamberMarks(List<string> values)
+		{
+			if (values != null)
+				foreach (string s in values)
+					if (s != null && s.StartsWith(ChambersKey, StringComparison.Ordinal)) return s.Substring(ChambersKey.Length).Split(',');
+			return null;
+		}
+
+		/// <summary>
+		/// The guns whose GetChamberRoundList lists fired rounds too, so the game stores them like live ones. Other guns leave
+		/// them out: there a casing is gone when the gun comes back.
+		/// </summary>
+		private static bool ListsCasings(FVRFireArm fa)
+		{
+			return fa is Revolver || fa is SingleActionRevolver || fa is BreakActionWeapon || fa is Derringer || fa is LAPD2019;
+		}
+
+		/// <summary>
+		/// Every chamber of a gun with a casing in it, as for speedloaders. Null if nothing in it was fired. All chambers: the
+		/// game's loader fills them from the first one on, so with an empty one in between the rounds move up.
+		/// </summary>
+		private static PartState CaptureChambers(FVRPhysicalObject root)
+		{
+			FVRFireArm fa = root as FVRFireArm;
+			if (fa == null || !ListsCasings(fa)) return null;
+			List<FVRFireArmChamber> chs = fa.GetChambers();
+			if (chs == null) return null;
+			bool any = false;
+			List<string> l = new List<string>();
+			foreach (FVRFireArmChamber c in chs)
+			{
+				FVRFireArmRound r = c != null && c.IsFull ? c.GetRound() : null;
+				if (r == null) { l.Add("-"); continue; }
+				if (c.IsSpent) any = true; // only counts while full: emptying a chamber does not reset it
+				l.Add(ChamberMark(c.IsSpent, r.RoundClass));
+			}
+			if (!any) return null;
+			PartState ps = new PartState { Path = "", Type = ChambersType, Index = 0 };
+			ps.Values.Add(ChambersKey + string.Join(",", l.ToArray()));
+			return ps;
+		}
+
+		private static void RestoreChambers(FVRFireArm fa, List<string> values)
+		{
+			List<FVRFireArmChamber> chs = fa.GetChambers();
+			string[] st = ChamberMarks(values);
+			if (chs == null || st == null || st.Length != chs.Count) return; // another number of chambers than stored: left as loaded
+			for (int i = 0; i < st.Length; i++)
+			{
+				FVRFireArmChamber c = chs[i];
+				if (c == null) continue;
+				bool spent;
+				FireArmRoundClass cls;
+				if (!ReadMark(st[i], out spent, out cls))
+				{
+					if (c.IsFull) c.Unload();
+					continue;
+				}
+				FVRFireArmRound r = c.IsFull ? c.GetRound() : null;
+				// the chamber's round is the prefab itself: it must not be fired, only the chamber
+				if (r == null || r.RoundClass != cls || (c.IsSpent && !spent)) c.Autochamber(cls);
+				if (spent) c.Fire(); // only marks it fired and shows the casing
+			}
+		}
+
+		// ---------- casings in a bag's slots ----------
+
+		// Path of something in the item's slots: "@in/s2" is in slot 2, "@in/s2/s0" in slot 0 of that; "m1.0" = the first
+		// attachment on mount 1 (a pouch with slots). By number: several things in a bag have the same name.
+		private const string InsidePath = "@in/";
+		private const string ItemKey = "s:Item=";
+
+		private static void CollectInside(FVRPhysicalObject o, string path, Dictionary<string, FVRPhysicalObject> into, HashSet<FVRPhysicalObject> seen, int depth)
+		{
+			if (o == null || depth > 8 || !seen.Add(o)) return;
+			if (o.Slots != null)
+				for (int i = 0; i < o.Slots.Length; i++)
+				{
+					FVRPhysicalObject c = o.Slots[i] != null ? o.Slots[i].CurObject : null;
+					if (c == null || c.IsHeld || seen.Contains(c)) continue;
+					string p = path + "s" + i.ToString(Inv);
+					into[p] = c;
+					CollectInside(c, p + "/", into, seen, depth + 1);
+				}
+			if (o.AttachmentMounts != null)
+				for (int i = 0; i < o.AttachmentMounts.Count; i++)
+				{
+					FVRFireArmAttachmentMount m = o.AttachmentMounts[i];
+					if (m == null || m.AttachmentsList == null) continue;
+					for (int j = 0; j < m.AttachmentsList.Count; j++)
+						CollectInside(m.AttachmentsList[j], path + "m" + i.ToString(Inv) + "." + j.ToString(Inv) + "/", into, seen, depth + 1);
+				}
+		}
+
+		private static Dictionary<string, FVRPhysicalObject> Inside(FVRPhysicalObject root)
+		{
+			Dictionary<string, FVRPhysicalObject> d = new Dictionary<string, FVRPhysicalObject>();
+			CollectInside(root, InsidePath, d, new HashSet<FVRPhysicalObject>(), 0);
+			return d;
+		}
+
+		private static string ItemIdOf(FVRPhysicalObject o)
+		{
+			return o.ObjectWrapper != null && o.ObjectWrapper.ItemID != null ? o.ObjectWrapper.ItemID : "";
+		}
+
+		/// <summary>Casings, speedloaders and guns with casings in them, in the slots of a bag. Only the casings are kept of these.</summary>
+		private static void CaptureInside(FVRPhysicalObject root, List<PartState> list)
+		{
+			foreach (KeyValuePair<string, FVRPhysicalObject> kv in Inside(root))
+			{
+				PartState ps = null;
+				if (kv.Value is FVRFireArm) ps = CaptureChambers(kv.Value);
+				else if ((kv.Value is FVRFireArmRound || kv.Value is Speedloader) && IsMovingPart(kv.Value.GetType())) ps = CaptureCasings(kv.Value);
+				if (ps == null) continue;
+				ps.Path = kv.Key;
+				ps.Values.Add(ItemKey + ItemIdOf(kv.Value));
+				list.Add(ps);
+			}
+		}
+
+		/// <summary>True if the thing is in that slot (and is the one it was).</summary>
+		private static bool RestoreInside(Dictionary<string, FVRPhysicalObject> inside, PartState ps, bool again)
+		{
+			FVRPhysicalObject c;
+			if (!inside.TryGetValue(ps.Path, out c) || c == null || !ps.Values.Contains(ItemKey + ItemIdOf(c))) return false;
+			FVRFireArm gun = c as FVRFireArm;
+			if (ps.Type == ChambersType)
+			{
+				if (gun == null) return false;
+				if (!again) RestoreChambers(gun, ps.Values);
+				return true;
+			}
+			if (gun != null || c.GetType().Name != ps.Type) return false;
+			if (!again) RestoreCasings(c, ps.Values);
+			return true;
+		}
+
+		/// <summary>
+		/// Put moving parts back the way they were stored. Returns how many of the stored parts were found.
+		/// <paramref name="again"/>: not the first time since the item was loaded. Rounds in speedloaders and chambers are left
+		/// as they are then (the player may have taken some out meanwhile), and so is an open break-action gun.
+		/// </summary>
+		public static int RestoreParts(FVRPhysicalObject root, List<PartState> parts, bool again = false)
 		{
 			if (root == null || parts == null || parts.Count == 0) return 0;
 			int found = 0;
+			Dictionary<string, FVRPhysicalObject> inside = null;
 			foreach (PartState ps in parts)
 			{
 				if (ps == null || !IsMovingPartName(ps.Type)) continue; // e.g. ManipulateObject in older data: not put back
 				try
 				{
+					if (ps.Path != null && ps.Path.StartsWith(InsidePath, StringComparison.Ordinal))
+					{
+						if (inside == null) inside = Inside(root);
+						if (RestoreInside(inside, ps, again)) found++;
+						continue;
+					}
+					if (ps.Type == ChambersType)
+					{
+						FVRFireArm gun = root as FVRFireArm;
+						if (gun == null) continue;
+						found++;
+						if (!again) RestoreChambers(gun, ps.Values);
+						continue;
+					}
+					if (ps.Type == BreakOpen.PartType)
+					{
+						BreakActionWeapon ba = root as BreakActionWeapon;
+						if (ba == null) continue;
+						found++;
+						if (!again) BreakOpen.Restore(ba, ps.Values);
+						continue;
+					}
 					Transform t = string.IsNullOrEmpty(ps.Path) ? root.transform : root.transform.Find(ps.Path);
 					if (t == null) continue;
 					MonoBehaviour target = null;
@@ -166,6 +431,11 @@ namespace StashBoard
 					}
 					if (target == null) continue;
 					found++;
+					if (target is FVRFireArmRound || target is Speedloader)
+					{
+						if (!again) RestoreCasings(target, ps.Values);
+						continue;
+					}
 					Dictionary<string, FieldInfo> fields = new Dictionary<string, FieldInfo>();
 					foreach (FieldInfo f in PartFields(target.GetType())) if (!fields.ContainsKey(f.Name)) fields[f.Name] = f;
 					foreach (string s in ps.Values)

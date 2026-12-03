@@ -2,6 +2,16 @@
 
 Newest first. Dates are the Thunderstore upload dates (JST).
 
+## 1.2.2 - 2026-12-03
+
+### Fixed
+
+- Empty stripper clips came back full when their page was loaded again, which gave free rounds. They now stay empty. Thanks for the report!
+- Partly filled stripper clips (3 of 8 rounds, for example) did not load and their card showed an error. They now come back with the rounds they had; clips already stored this way load again.
+- Speedloaders with some or no rounds could come back with more rounds than they had. They now come back with the rounds they had.
+- Fired casings came back as live rounds, also the ones in speedloaders, drums, bags and the chambers of revolvers and break-action guns. They now stay fired. Casings stored with an earlier version still come back live.
+- Break-action guns stored half open fell fully open on the board, and came back closed when the page was loaded again. They now stay open as far as they were. Guns stored open with an earlier version still come back closed. Guns inside bags still come back closed, too.
+
 ## 1.2.1 - 2026-12-02
 
 ### Added

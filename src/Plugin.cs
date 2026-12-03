@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.2.1";
+		public const string Version = "1.2.2";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.2.1";
+		public const string VersionLabel = "1.2.2";
 
 		internal static ManualLogSource Log;
 		internal static StashStore Store;
@@ -137,6 +137,7 @@ namespace StashBoard
 			catch (Exception ex) { Log.LogError("Harmony patch DamagePatches failed (items on the board can be damaged, rounds can cook off): " + ex); }
 			TryPatch(h, typeof(SceneSavePatches), "The board is not saved / loaded with scene saves");
 			TryPatch(h, typeof(MountFixPatches), "Attachments may land on the wrong mount when a gun's mounts differ from when it was stored");
+			TryPatch(h, typeof(RoundFixPatches), "Empty stripper clips and speedloaders come back full; partly filled clips do not load");
 			try { MountFix.Apply(h); }
 			catch (Exception ex) { Log.LogError("Harmony patch MountFix failed (attachments may land on the wrong mount; a failed load is not cleaned up): " + ex); }
 

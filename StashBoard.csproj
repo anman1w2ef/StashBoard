@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    StashBoard (H3VR BepInEx plugin).
+    Built against the game's own Managed assemblies (Unity 5.6 / Mono, .NET 3.5 profile)
+    and the BepInEx / HarmonyX / Sodalite DLLs of a Gale profile.
+    Override any path on the command line, e.g.  dotnet build -c Release -p:GaleProfile="D:\...\Test_3"
+  -->
+  <PropertyGroup>
+    <H3VRManaged Condition="'$(H3VRManaged)' == ''">F:\SteamLibrary\steamapps\common\H3VR\h3vr_Data\Managed</H3VRManaged>
+    <GaleProfile Condition="'$(GaleProfile)' == ''">$(APPDATA)\com.kesomannen.gale\h3vr\profiles\Test_3</GaleProfile>
+    <BepInExCore Condition="'$(BepInExCore)' == ''">$(GaleProfile)\BepInEx\core</BepInExCore>
+    <SodaliteDir Condition="'$(SodaliteDir)' == ''">$(GaleProfile)\BepInEx\plugins\nrgill28-Sodalite</SodaliteDir>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>StashBoard</AssemblyName>
+    <RootNamespace>StashBoard</RootNamespace>
+    <LangVersion>7</LangVersion>
+    <Optimize>true</Optimize>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <Nullable>disable</Nullable>
+    <!-- Compile against the game's own mscorlib/System, like the original mcs -nostdlib build. -->
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <FrameworkPathOverride>$(H3VRManaged)</FrameworkPathOverride>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin\</OutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="src\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="mscorlib"       HintPath="$(H3VRManaged)\mscorlib.dll"        Private="false" />
+    <Reference Include="System"         HintPath="$(H3VRManaged)\System.dll"          Private="false" />
+    <Reference Include="System.Core"    HintPath="$(H3VRManaged)\System.Core.dll"     Private="false" />
+    <Reference Include="UnityEngine"    HintPath="$(H3VRManaged)\UnityEngine.dll"     Private="false" />
+    <Reference Include="Assembly-CSharp" HintPath="$(H3VRManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="BepInEx"        HintPath="$(BepInExCore)\BepInEx.dll"         Private="false" />
+    <Reference Include="0Harmony"       HintPath="$(BepInExCore)\0Harmony.dll"        Private="false" />
+    <Reference Include="Sodalite"       HintPath="$(SodaliteDir)\Sodalite.dll"        Private="false" />
+  </ItemGroup>
+
+</Project>

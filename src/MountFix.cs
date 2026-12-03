@@ -54,7 +54,7 @@ namespace StashBoard
 			if (moveNext == null) throw new Exception("the vault loader routine has no MoveNext");
 			BindingFlags sf = BindingFlags.Static | BindingFlags.NonPublic;
 			h.Patch(moveNext, new HarmonyMethod(typeof(MountFix).GetMethod("RoutineEnter", sf)), null, null,
-				new HarmonyMethod(typeof(MountFix).GetMethod("RoutineExit", sf)));
+				new HarmonyMethod(typeof(MountFix).GetMethod("RoutineExit", sf)), null);
 		}
 
 		// ---------- the loader routine: which item it is building ----------

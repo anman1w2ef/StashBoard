@@ -428,7 +428,7 @@ namespace StashBoard
 				if (m == null || m.IsAbstract) continue;
 				try
 				{
-					h.Patch(m, skip, null, null, null);
+					h.Patch(m, skip, null, null, null, null);
 					n++;
 				}
 				catch (Exception ex)
@@ -441,7 +441,7 @@ namespace StashBoard
 			foreach (MethodInfo m in typeof(FVRFireArmRound).GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
 			{
 				if (m.Name != "Splode" && m.Name != "SplodeMeFrom") continue;
-				try { h.Patch(m, noSplode, null, null, null); }
+				try { h.Patch(m, noSplode, null, null, null, null); }
 				catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Could not keep rounds on the board from cooking off: " + ex.Message); }
 			}
 			return n;

@@ -1,6 +1,6 @@
 {
   "name": "StashBoard",
-  "version_number": "1.2.1",
+  "version_number": "1.2.2",
   "website_url": "https://github.com/anman1w2ef/StashBoard",
   "description": "Grid stash board (H3VR2 / Tarkov style) from the wrist menu. Stores guns, magazines, ammo stacks, bags and gear with attachments, stocks and loaded rounds, in pages and page sets.",
   "dependencies": [

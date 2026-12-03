@@ -7416,9 +7416,11 @@ namespace StashBoard
 			// What the Vault format forgets: folded stocks etc., and the rest of a round stack
 			int partsFound = ItemState.RestoreParts(o, e.Parts);
 			d.PartsDone = partsFound >= ItemState.ApplicableParts(e.Parts);
+			BreakOpen.Hold(o);
 			if (ItemState.ApplicableParts(e.Parts) > 0) StartCoroutine(ReapplyParts(d));
 			ItemState.RestoreProxies(o, ShownProxies(o, e.Proxies));
 			FVRFireArmRound stack = o as FVRFireArmRound;
+			if (stack != null) stack.SetKillCounting(false); // a casing stored here is kept, not cleaned up by the game after a while
 			if (stack != null && stack.ProxyRounds != null && stack.ProxyRounds.Count > 0)
 			{
 				// in a line (not as held), spaced and sized as at full size; a stack let go here may carry rounds of the wrong size
@@ -7605,7 +7607,7 @@ namespace StashBoard
 				}
 				if (d == null || d.Obj == null || !_displayed.ContainsKey(d.Entry.Id) || _displayed[d.Entry.Id] != d) yield break;
 				if (d.Obj.IsHeld || d.Obj.IsAltHeld) yield break;
-				int found = ItemState.RestoreParts(d.Obj, d.Entry.Parts);
+				int found = ItemState.RestoreParts(d.Obj, d.Entry.Parts, true);
 				if (found >= ItemState.ApplicableParts(d.Entry.Parts)) d.PartsDone = true;
 			}
 		}
@@ -7617,7 +7619,7 @@ namespace StashBoard
 			if (!d.PartsDone)
 			{
 				// Parts of modular guns can appear a little after loading: try again
-				int found = ItemState.RestoreParts(o, d.Entry.Parts);
+				int found = ItemState.RestoreParts(o, d.Entry.Parts, true);
 				d.PartsDone = found >= ItemState.ApplicableParts(d.Entry.Parts) || checkFit;
 			}
 			o.transform.localScale = d.OrigScale / Mathf.Max(0.01f, _scale); // measure at real size (the board itself may be scaled)
@@ -8131,6 +8133,7 @@ namespace StashBoard
 				ItemState.FixProxyScale(big, d.OrigScale);
 				big.UpdateProxyDisplay();
 			}
+			BreakOpen.Release(o);
 			o.SetIsKinematicLocked(false);
 		}
 
