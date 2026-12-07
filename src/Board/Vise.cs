@@ -21,6 +21,8 @@ namespace StashBoard
 	/// DELETED list, so that it is not lost when something else is put there.
 	/// While a platform is on the stand it is parented to it and the gun on it is hidden during the game's scene scan:
 	/// scene saves leave them out (they are in the stash instead, written when the platform snaps in and with every scene save).
+	/// While the platform or the gun loads, a plate over the stand says so (1.3.2-a14): with ModulWorkshop Optimizer a Modular gun
+	/// can take close to a minute the first time (docs/dev/game-notes.md).
 	/// </summary>
 	public partial class Board
 	{
@@ -605,6 +607,7 @@ namespace StashBoard
 		/// <summary>The stand is made again (or goes away): the platform leaves it for that time (it would be destroyed with it).</summary>
 		private void DestroyVise()
 		{
+			HideViseLoading(); // it is on the stand
 			if (_vp != null && _vp.transform.parent != null) _vp.SetParentage(null);
 			foreach (BoardButton b in new[] { _viseHandle, _viseOutL, _viseOutR, _viseTurn }) if (b != null) _handles.Remove(b);
 			_viseHandle = _viseOutL = _viseOutR = _viseTurn = null;
@@ -980,7 +983,11 @@ namespace StashBoard
 			SaveSoon();
 			if (lost.Count == 0) return;
 			if (!ViseRemember(lost)) l.AddRange(lost); // stay here, then
-			else StashBoardPlugin.Log.LogWarning("Vise: " + EntryNames(lost) + " did not come back and something else is there now; moved to the DELETED list.");
+			else
+			{
+				StashBoardPlugin.Log.LogWarning("Vise: " + EntryNames(lost) + " did not come back and something else is there now; moved to the DELETED list.");
+				Flash(L("Something else is on the platform: moved from the vise to DELETED: ", "プラットフォームに別の物があるため、バイスから DELETED に移しました：") + EntryNames(lost), 6f);
+			}
 		}
 
 		/// <summary>
@@ -1169,7 +1176,7 @@ namespace StashBoard
 			if (b == null || b._vp == null || b._vp.IsHeld) return;
 			try
 			{
-				if (b.SnapshotVise()) StashBoardPlugin.Log.LogInfo("Scene save: the vise's " + Named(b._vp) + " is kept in the stash.");
+				if (b.SnapshotVise()) b.LogSceneSave("vise", "Scene save: the vise's " + Named(b._vp) + " is kept in the stash");
 			}
 			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Vise: " + ex.Message); }
 			FVRQuickBeltSlot s = PlatformSlot(b._vp);
@@ -1337,6 +1344,83 @@ namespace StashBoard
 			ViseToDeleted(req.Entry, "the game's loader stopped with an error");
 		}
 
+		// ---------- loading: a plate over the vise ----------
+
+		private const float ViseLoadW = 0.17f, ViseLoadH = 0.11f;
+		private GameObject _viseLoadObj;   // under _viseRoot, where the platform / gun will be, facing the player
+		private TextMesh _viseLoadText;
+		private SpawnRequest _viseLoadFor;
+		private string _viseLoadName;
+		private int _viseLoadSecs = -1;
+
+		/// <summary>
+		/// Once a frame: while the vise loads its platform or gun, a small plate where it will appear: a turning ring, the item's
+		/// name and the seconds so far.
+		/// </summary>
+		private void UpdateViseLoading()
+		{
+			SpawnRequest req = _viseSpawning && !_closing && _viseRoot != null ? _viseSpawnReq : null;
+			if (req != _viseLoadFor)
+			{
+				HideViseLoading();
+				if (req != null) ShowViseLoading(req);
+			}
+			if (_viseLoadObj == null || req == null) return;
+			int secs = Mathf.FloorToInt(Time.realtimeSinceStartup - req.Started);
+			if (secs != _viseLoadSecs)
+			{
+				_viseLoadSecs = secs;
+				_viseLoadText.text = _viseLoadName + "\nLOADING  " + secs + " s";
+			}
+			FaceHead(_viseLoadObj.transform);
+		}
+
+		private void ShowViseLoading(SpawnRequest req)
+		{
+			_viseLoadFor = req;
+			_viseLoadSecs = -1;
+			bool gun = _vp != null; // the gun loads onto the platform; else the platform onto the stand
+			FVRQuickBeltSlot s = gun ? PlatformSlot(_vp) : null;
+			Transform pose = s == null ? null : s.PoseOverride != null ? s.PoseOverride : s.transform;
+			Vector3 at = pose != null ? pose.position + Vector3.up * 0.06f : _viseRoot.transform.position + Vector3.up * (gun ? 0.15f : 0.10f);
+			_viseLoadObj = new GameObject("ViseLoading");
+			Transform t = _viseLoadObj.transform;
+			t.SetParent(_viseRoot.transform, false);
+			t.position = at;
+			GameObject plate = new GameObject("Plate");
+			plate.transform.SetParent(t, false);
+			plate.transform.localScale = new Vector3(ViseLoadW, ViseLoadH, 1f);
+			plate.AddComponent<MeshFilter>().sharedMesh = ButtonMesh(new Vector2(ViseLoadW, ViseLoadH));
+			MeshRenderer pr = plate.AddComponent<MeshRenderer>();
+			pr.sharedMaterial = _matButton;
+			pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+			pr.receiveShadows = false;
+			MakeSpinner(t, new Vector3(0f, ViseLoadH * 0.2f, -0.002f), 0.045f, QTextShadow); // over the plate
+			GameObject tg = new GameObject("Text");
+			tg.transform.SetParent(t, false);
+			tg.transform.localPosition = new Vector3(0f, -ViseLoadH * 0.27f, -0.003f);
+			_viseLoadText = tg.AddComponent<TextMesh>();
+			_viseLoadText.font = _font;
+			_viseLoadText.fontSize = 64;
+			_viseLoadText.characterSize = 0.0021f;
+			_viseLoadText.anchor = TextAnchor.MiddleCenter;
+			_viseLoadText.alignment = TextAlignment.Center;
+			_viseLoadText.color = Color.white;
+			MeshRenderer tr = tg.GetComponent<MeshRenderer>();
+			tr.sharedMaterial = _textMat != null ? _textMat : _font.material;
+			tr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+			_viseLoadName = FitTextToWidth(_viseLoadText, req.Entry.DisplayName ?? "", ViseLoadW - 0.02f, TextUnit());
+			FaceHead(t);
+		}
+
+		private void HideViseLoading()
+		{
+			_viseLoadFor = null;
+			_viseLoadText = null;
+			if (_viseLoadObj != null) Destroy(_viseLoadObj);
+			_viseLoadObj = null;
+		}
+
 		// ---------- closing / a new board ----------
 
 		/// <summary>The board closes: the vise's platform is stored (taken by the new board instead when it is replaced).</summary>
@@ -1350,6 +1434,7 @@ namespace StashBoard
 				ReleaseVise(false);
 			}
 			_viseSpawning = false;
+			HideViseLoading();
 			if (_viseBoard == this) _viseBoard = null; // another open board shows it now
 		}
 
@@ -1361,6 +1446,7 @@ namespace StashBoard
 		{
 			if (!ReferenceEquals(_vp, null)) ReleaseVise(false);
 			_viseSpawning = false;
+			HideViseLoading();
 			if (_viseBoard == this) _viseBoard = null;
 		}
 

@@ -1,5 +1,5 @@
 import re,glob,collections
-src={f:open(f,encoding='utf-8').read() for f in glob.glob('src/*.cs')}
+src={f:open(f,encoding='utf-8').read() for f in glob.glob('src/**/*.cs', recursive=True)}
 allt='\n'.join(src.values())
 # strip comments for counting
 code=re.sub(r'//[^\n]*','',allt)

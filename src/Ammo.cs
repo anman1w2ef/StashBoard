@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Text;
-using System.Threading;
 using UnityEngine;
 
 namespace StashBoard
@@ -19,6 +17,7 @@ namespace StashBoard
 	public class AmmoFile
 	{
 		public int Version = 1;
+		public string SavedBy;      // the StashBoard that saved the file (since 1.3.2, see Backups.cs)
 		public List<StashEntry> Slot = new List<StashEntry>(); // what is in the slot (none or one)
 		public string Set;          // the set whose rounds are counted: its name, and its place in the list
 		public int SetIndex = -1;
@@ -31,7 +30,7 @@ namespace StashBoard
 	/// What the side panel's AMMO tab keeps: the magazine in its slot (one slot for all sets and boards), the cycles, and what was
 	/// chosen last. In ammo.json next to stash.json: versions before 1.3.0 would drop it from the stash file when they save.
 	/// The slot is a page of its own (SlotPage, in no set), so a small board can show it (AmmoPanel.cs).
-	/// The text is made at once; a background thread writes the file (.tmp first, the last one stays as .bak).
+	/// The text is made at once; SaveFile writes it in the background (.tmp first, the last one stays as .bak).
 	/// </summary>
 	internal static class Ammo
 	{
@@ -43,34 +42,15 @@ namespace StashBoard
 
 		public static int Rev; // counts changes: the boards draw again
 
-		private static string _path;
-		private static bool _noWrite; // the file is there but could neither be read nor moved aside: it is left alone
+		private static SaveFile _file;
+		private static bool _makeFailed; // the text could not be made last time
 
 		public static void Load(string path)
 		{
-			_path = path;
-			AmmoFile f = TryRead(path);
-			if (f == null && !File.Exists(path))
-			{
-				// the game stopped between removing the old file and putting the new one in place
-				f = TryRead(path + ".tmp") ?? TryRead(path + ".bak");
-			}
-			else if (f == null)
-			{
-				string corrupt = path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-				try
-				{
-					File.Move(path, corrupt);
-					StashBoardPlugin.Log.LogError("ammo.json could not be read. It was moved to " + corrupt);
-					f = TryRead(path + ".bak");
-				}
-				catch (Exception ex)
-				{
-					_noWrite = true;
-					StashBoardPlugin.Log.LogError("ammo.json could not be read or moved; the AMMO tab keeps nothing after this session: " + ex.Message);
-				}
-			}
+			_file = new SaveFile(path);
+			AmmoFile f = _file.Load(json => JsonUtility.FromJson<AmmoFile>(json));
 			Data = f ?? new AmmoFile();
+			Data.SavedBy = StashBoardPlugin.VersionLabel;
 			if (Data.Slot == null) Data.Slot = new List<StashEntry>();
 			if (Data.Cycles == null) Data.Cycles = new List<AmmoCycle>();
 			Data.Cycles.RemoveAll(c => c == null || string.IsNullOrEmpty(c.Caliber));
@@ -89,21 +69,6 @@ namespace StashBoard
 			}
 			Data.Slot = SlotPage.Entries;
 			StashBoardPlugin.Log.LogInfo("Ammo: " + (SlotPage.Entries.Count > 0 ? SlotPage.Entries[0].DisplayName + " in the slot" : "the slot is empty") + ", " + Data.Cycles.Count + " cycle(s).");
-		}
-
-		private static AmmoFile TryRead(string path)
-		{
-			try
-			{
-				if (!File.Exists(path)) return null;
-				string json = File.ReadAllText(path);
-				return string.IsNullOrEmpty(json) ? null : JsonUtility.FromJson<AmmoFile>(json);
-			}
-			catch (Exception ex)
-			{
-				StashBoardPlugin.Log.LogError("Failed to read " + path + ": " + ex.Message);
-				return null;
-			}
 		}
 
 		// ---------- cycles ----------
@@ -155,96 +120,31 @@ namespace StashBoard
 
 		// ---------- the file ----------
 
-		private static readonly object _writeLock = new object();
-		private static byte[] _pending;
-		private static bool _writerBusy;
-		private static volatile string _writeError;
-		private static volatile bool _writeFailed;
-
 		/// <summary>It cannot be written (now): nothing more is put into the slot.</summary>
-		public static bool WriteFailed { get { return _writeFailed || _noWrite; } }
+		public static bool WriteFailed { get { return _makeFailed || (_file != null && (_file.Failed || _file.NoWrite)); } }
 
 		public static void Save()
 		{
 			Rev++;
-			PollWrites();
-			if (_path == null || _noWrite) return;
+			if (_file == null) return;
+			_file.Poll();
+			if (_file.NoWrite) return;
 			byte[] text;
 			try { text = Encoding.UTF8.GetBytes(JsonUtility.ToJson(Data, false)); }
 			catch (Exception ex)
 			{
-				_writeFailed = true;
+				_makeFailed = true;
 				StashBoardPlugin.Log.LogError("ammo.json could not be made: " + ex.Message);
 				return;
 			}
-			lock (_writeLock)
-			{
-				_pending = text; // a newer one replaces one not written yet
-				if (_writerBusy) return;
-				_writerBusy = true;
-				ThreadPool.QueueUserWorkItem(WriteLoop);
-			}
-		}
-
-		private static void WriteLoop(object state)
-		{
-			while (true)
-			{
-				byte[] text;
-				lock (_writeLock)
-				{
-					text = _pending;
-					_pending = null;
-					if (text == null)
-					{
-						_writerBusy = false;
-						Monitor.PulseAll(_writeLock);
-						return;
-					}
-				}
-				try
-				{
-					string tmp = _path + ".tmp";
-					File.WriteAllBytes(tmp, text);
-					if (File.Exists(_path))
-					{
-						File.Copy(_path, _path + ".bak", true);
-						File.Delete(_path);
-					}
-					File.Move(tmp, _path);
-					_writeFailed = false;
-				}
-				catch (Exception ex)
-				{
-					_writeFailed = true;
-					_writeError = ex.ToString();
-				}
-			}
-		}
-
-		/// <summary>Main thread: report a failed write in the log (the thread does not log itself).</summary>
-		private static void PollWrites()
-		{
-			string err = _writeError;
-			if (err == null) return;
-			_writeError = null;
-			StashBoardPlugin.Log.LogError("Failed to save ammo.json: " + err);
+			_makeFailed = false;
+			_file.Write(new List<byte[]> { text });
 		}
 
 		/// <summary>Wait (up to the time given) until it is in the file. For quitting the game.</summary>
 		public static void WaitForWrites(int ms)
 		{
-			DateTime end = DateTime.UtcNow.AddMilliseconds(ms);
-			lock (_writeLock)
-			{
-				while (_writerBusy)
-				{
-					int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
-					if (left <= 0) break;
-					Monitor.Wait(_writeLock, left);
-				}
-			}
-			PollWrites();
+			if (_file != null) _file.WaitForWrites(ms);
 		}
 	}
 }

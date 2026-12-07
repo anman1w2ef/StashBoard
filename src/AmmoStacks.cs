@@ -29,29 +29,8 @@ namespace StashBoard
 			d = 0f;
 			try
 			{
-				HashSet<Transform> proxies = new HashSet<Transform>();
-				if (r.ProxyRounds != null)
-					foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
-						if (p != null && p.GO != null) proxies.Add(p.GO.transform);
-				Transform root = r.transform;
-				Bounds b = new Bounds(Vector3.zero, Vector3.zero);
-				bool any = false;
-				foreach (MeshFilter mf in r.GetComponentsInChildren<MeshFilter>())
-				{
-					if (mf.sharedMesh == null) continue;
-					bool skip = false;
-					for (Transform t = mf.transform; t != null && t != root; t = t.parent) if (proxies.Contains(t)) { skip = true; break; }
-					if (skip) continue;
-					Bounds mb = mf.sharedMesh.bounds;
-					for (int i = 0; i < 8; i++)
-					{
-						Vector3 c = mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
-						Vector3 p = root.InverseTransformPoint(mf.transform.TransformPoint(c));
-						if (!any) { b = new Bounds(p, Vector3.zero); any = true; }
-						else b.Encapsulate(p);
-					}
-				}
-				if (any)
+				Bounds b;
+				if (OwnMeshBounds(r, r.transform.worldToLocalMatrix, out b)) // in the round's own units
 				{
 					float[] s = { b.size.x, b.size.y, b.size.z };
 					System.Array.Sort(s);
@@ -169,42 +148,53 @@ namespace StashBoard
 			return true;
 		}
 
+		/// <summary>
+		/// Box around the round's own meshes (not the rounds held with it), in the space toSpace leads to from the world; false if it
+		/// has none. (DiameterMm and FromSize measure the same way, in different units.)
+		/// </summary>
+		private static bool OwnMeshBounds(FVRFireArmRound r, Matrix4x4 toSpace, out Bounds b)
+		{
+			b = new Bounds(Vector3.zero, Vector3.zero);
+			bool any = false;
+			HashSet<Transform> proxies = new HashSet<Transform>();
+			if (r.ProxyRounds != null)
+				foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
+					if (p != null && p.GO != null) proxies.Add(p.GO.transform);
+			Transform root = r.transform;
+			foreach (MeshFilter mf in r.GetComponentsInChildren<MeshFilter>())
+			{
+				if (mf.sharedMesh == null) continue;
+				bool skip = false;
+				for (Transform t = mf.transform; t != null && t != root; t = t.parent) if (proxies.Contains(t)) { skip = true; break; }
+				if (skip) continue;
+				Bounds mb = mf.sharedMesh.bounds;
+				Matrix4x4 m = toSpace * mf.transform.localToWorldMatrix;
+				for (int i = 0; i < 8; i++)
+				{
+					Vector3 c = mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+					Vector3 p = m.MultiplyPoint3x4(c);
+					if (!any) { b = new Bounds(p, Vector3.zero); any = true; }
+					else b.Encapsulate(p);
+				}
+			}
+			return any;
+		}
+
 		/// <summary>From the round's size (length x diameter^2), with the steps the EFT calibers follow.</summary>
 		private static int FromSize(FVRFireArmRound r, float realScale)
 		{
 			try
 			{
-				Bounds b = new Bounds(Vector3.zero, Vector3.zero);
-				bool any = false;
-				HashSet<Transform> proxies = new HashSet<Transform>();
-				if (r.ProxyRounds != null)
-					foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
-						if (p != null && p.GO != null) proxies.Add(p.GO.transform);
-				Matrix4x4 inv = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one).inverse;
-				foreach (MeshFilter mf in r.GetComponentsInChildren<MeshFilter>())
-				{
-					if (mf.sharedMesh == null) continue;
-					bool skip = false;
-					for (Transform t = mf.transform; t != null && t != r.transform; t = t.parent) if (proxies.Contains(t)) { skip = true; break; }
-					if (skip) continue;
-					Bounds mb = mf.sharedMesh.bounds;
-					Matrix4x4 m = inv * mf.transform.localToWorldMatrix;
-					for (int i = 0; i < 8; i++)
-					{
-						Vector3 c = mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
-						Vector3 w = m.MultiplyPoint3x4(c);
-						if (!any) { b = new Bounds(w, Vector3.zero); any = true; }
-						else b.Encapsulate(w);
-					}
-				}
-				if (!any) return 1;
+				Bounds b;
+				Matrix4x4 inv = Matrix4x4.TRS(r.transform.position, r.transform.rotation, Vector3.one).inverse; // world units, turned with the round
+				if (!OwnMeshBounds(r, inv, out b)) return 1;
 				float[] d = { b.size.x, b.size.y, b.size.z };
 				Array.Sort(d);
 				float s = realScale > 1e-4f ? 1000f / realScale : 1000f; // mm at real size
 				float len = d[2] * s, dia = d[1] * s;
 				if (len > 150f || dia > 30f) return 1;
 				float v = len * dia * dia;
-				// smaller than 9x19 (about 3000 mm3): as many as take the space of 100 rounds of 9x19, in steps of 5 (up to 500)
+				// smaller than 9x19 (about 3000 mm3): as many as take the space of 100 rounds of 9x19, in steps of 5 (up to MaxPerSlot)
 				if (v < 2600f) return Mathf.Clamp(Mathf.RoundToInt(3000f * 100f / Mathf.Max(v, 1f) / 5f) * 5, 100, MaxPerSlot);
 				if (v < 4500f) return 100;
 				if (v < 6500f) return 80;

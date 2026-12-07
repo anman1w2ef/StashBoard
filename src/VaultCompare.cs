@@ -150,7 +150,7 @@ namespace StashBoard
 		/// <summary>The first flag that differs (missing on one side or another value); null if all are the same.</summary>
 		private static string FlagDiff(SerializableStringDictionary a, SerializableStringDictionary b)
 		{
-			Dictionary<string, string> da = Flat(a), db = Flat(b);
+			Dictionary<string, string> da = VaultFlags.Flat(a), db = VaultFlags.Flat(b);
 			foreach (KeyValuePair<string, string> kv in da)
 			{
 				if (VaultFlags.IsBoardFlag(kv.Key)) continue;
@@ -160,8 +160,18 @@ namespace StashBoard
 			foreach (string k in db.Keys) if (!da.ContainsKey(k) && !VaultFlags.IsBoardFlag(k)) return k;
 			return null;
 		}
+	}
 
-		private static Dictionary<string, string> Flat(SerializableStringDictionary d)
+	/// <summary>
+	/// The game's scan also writes whether a part is locked in place (IsKinematicLocked) or cannot be picked up
+	/// (IsPickupLocked). On the board both are set by StashBoard itself (items are held still; while a window is open
+	/// they cannot be taken), so they are not part of the item: stored as False, and not counted as a change.
+	/// A stored True (earlier versions wrote it when a page was left with a window open) would come back locked.
+	/// </summary>
+	internal static class VaultFlags
+	{
+		/// <summary>A part's flags as a plain dictionary (either of the two ways the game keeps them).</summary>
+		internal static Dictionary<string, string> Flat(SerializableStringDictionary d)
 		{
 			Dictionary<string, string> r = new Dictionary<string, string>();
 			if (d == null) return r;
@@ -175,16 +185,7 @@ namespace StashBoard
 					if (d._keys[i] != null) r[d._keys[i]] = d._values[i];
 			return r;
 		}
-	}
 
-	/// <summary>
-	/// The game's scan also writes whether a part is locked in place (IsKinematicLocked) or cannot be picked up
-	/// (IsPickupLocked). On the board both are set by StashBoard itself (items are held still; while a window is open
-	/// they cannot be taken), so they are not part of the item: stored as False, and not counted as a change.
-	/// A stored True (earlier versions wrote it when a page was left with a window open) would come back locked.
-	/// </summary>
-	internal static class VaultFlags
-	{
 		public const string Pickup = "IsPickupLocked", Kinematic = "IsKinematicLocked";
 
 		public static bool IsBoardFlag(string key)

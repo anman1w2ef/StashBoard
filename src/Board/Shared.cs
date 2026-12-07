@@ -1,6 +1,9 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
+using System.Reflection;
 using FistVR;
 using UnityEngine;
 
@@ -315,6 +318,115 @@ namespace StashBoard
 		{
 			return s.X == e.X && s.Y == e.Y && s.CellsW == e.W && s.CellsH == e.H && s.Rounds == RoundCount(e) && s.Capacity == e.Capacity
 				&& string.Equals(s.Caliber ?? "", e.Caliber ?? "") && ReferenceEquals(s.Vault, e.VaultJson);
+		}
+
+		// ---------- more than one board: finding what each shows again ----------
+
+		private StashGroup _groupRef;   // what this board shows (the indices move when sets / pages are added, moved, deleted)
+		private StashPage _pageRef;     // null while no page is shown
+		private bool _noHandover;       // rebuilding: the page stays with this board
+		private bool _preloadElsewhere;     // another board does the preloading
+
+		/// <summary>Other boards keeping page p hidden drop their copy (this board loads it; two copies would be two of each item).</summary>
+		private static void DropKeptElsewhere(StashPage p, Board except)
+		{
+			foreach (Board b in All)
+			{
+				if (b == null || b == except) continue;
+				KeptPage kp = b._kept.Find(x => x.Page == p);
+				if (kp == null) continue;
+				b.DestroyKept(kp);
+				b._kept.Remove(kp);
+			}
+		}
+
+		private static bool OtherShowsGroup(StashGroup g, Board except)
+		{
+			foreach (Board b in All)
+				if (b != null && b != except && !b._closing && b._groupRef == g) return true;
+			return false;
+		}
+
+		/// <summary>
+		/// Sets or pages were added, moved or deleted: the other boards find what they show again. setsBefore: the set list as it
+		/// was before sets were moved, deleted or renamed (a copy), so the sets their windows and lists have chosen are found again;
+		/// null when only pages changed.
+		/// </summary>
+		private void FixOthers(List<StashGroup> setsBefore = null)
+		{
+			foreach (Board b in new List<Board>(All))
+				if (b != null && b != this && !b._closing) b.FixIndices(setsBefore);
+		}
+
+		private void FixIndices(List<StashGroup> setsBefore)
+		{
+			if (_groupRef == null || !_rules.InSet) return;
+			int gi = Data.Groups.IndexOf(_groupRef);
+			if (gi < 0)
+			{
+				// its set is gone (only when nothing of it was shown here): the first set
+				HidePage();
+				Rebuild(false, 0, Data.Groups[0].LastPage);
+				return;
+			}
+			_groupIndex = gi;
+			int pi = _pageRef != null ? _groupRef.Pages.IndexOf(_pageRef) : -1;
+			if (pi < 0)
+			{
+				HidePage();
+				ShowPage(Mathf.Clamp(_pageIndex, 0, Group.Pages.Count - 1));
+			}
+			else
+			{
+				_pageIndex = pi;
+				UpdateTexts();
+			}
+			if (setsBefore != null) KeepChosenSets(setsBefore);
+		}
+
+		/// <summary>
+		/// Another board moved, deleted or renamed sets. The OPTIONS window's chosen sets (SET OPTIONS, MANAGE SETS) and the set
+		/// lists pick by place in the list: they are found again, and the open window and list are drawn again. Before 1.3.2-a22
+		/// they kept their places, so a button acted on whichever set had come to that place (or failed when the list got shorter).
+		/// </summary>
+		private void KeepChosenSets(List<StashGroup> before)
+		{
+			int size = PlaceNow(before, _sizeSel);
+			if (size != _sizeSel)
+			{
+				_sizeSel = size >= 0 ? size : _groupIndex;
+				if (size < 0) LoadSizeEdit(); // the numbers being changed were for the deleted set
+			}
+			int set = PlaceNow(before, _setSel);
+			if (set != _setSel)
+			{
+				if (set < 0)
+				{
+					set = Mathf.Clamp(_setSel, 0, Data.Groups.Count - 1); // deleted: the one now at its place, as on this board
+					_kbOpen = false; // it was being renamed
+				}
+				_setSel = set;
+				_setPage = set / SetRowsVisible;
+			}
+			if (_dropdownOpen && _ddNames == null) // a set list: its rows pick by place
+			{
+				_ddSelected = PlaceNow(before, _ddSelected);
+				OpenDropdown();
+			}
+			if (_modal == ModalKind.Options) ShowOptions(_optTab);
+		}
+
+		/// <summary>Where the set that was at place i of the list before is now; -1 if it was deleted (or i was no place in it).</summary>
+		private int PlaceNow(List<StashGroup> before, int i)
+		{
+			return i >= 0 && i < before.Count ? Data.Groups.IndexOf(before[i]) : -1;
+		}
+
+		/// <summary>The size of set g changed: other boards showing it are built again.</summary>
+		private void RebuildOthersShowing(StashGroup g)
+		{
+			foreach (Board b in new List<Board>(All))
+				if (b != null && b != this && !b._closing && b._groupRef == g) b.Rebuild(false);
 		}
 	}
 }

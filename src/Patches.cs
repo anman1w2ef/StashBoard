@@ -43,7 +43,7 @@ namespace StashBoard
 		{
 			try
 			{
-				Board.CancelPendingOpen(); // a board waiting to be opened from a save belongs to the scene being left
+				Board.CancelPendingOpen("the scene changes"); // a board waiting to be opened from a save belongs to the scene being left
 				Board.CloseAll();
 			}
 			catch (Exception ex)

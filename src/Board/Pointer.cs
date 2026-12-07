@@ -1,5 +1,9 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Reflection;
 using FistVR;
 using UnityEngine;
 
@@ -101,7 +105,7 @@ namespace StashBoard
 			foreach (Board b in All)
 			{
 				StashEntry e;
-				if (b == null || b._modal != ModalKind.None || (b._miniParent != null && b._miniParent._modal != ModalKind.None)) continue;
+				if (b == null || b._modal != ModalKind.None || b.ParentWindowOpen) continue;
 				if (b.AtGrid(p, out e) || b.AtDeleted(p) || b.AtAmmoRow(p)) { near = true; break; }
 			}
 			_nearFrame[hi] = Time.frameCount;
@@ -155,7 +159,7 @@ namespace StashBoard
 				if (b == null || !Usable(b)) return false;
 				return b.OnGrip == null || (PointerAlways && !HandAtGrid(hand)); // an item of the DELETED list: as on the grid
 			}
-			if (_modal != ModalKind.None || (_miniParent != null && _miniParent._modal != ModalKind.None)) return false;
+			if (_modal != ModalKind.None || ParentWindowOpen) return false;
 			if (!PointerAlways || HandAtGrid(hand)) return false;
 			StashEntry e = null;
 			if (p.Kind == BoardPointable.PointKind.Slot) e = p.Target as StashEntry;
@@ -391,6 +395,261 @@ namespace StashBoard
 			if (o == null || o.IsHeld || IsShownItemAnywhere(c)) return false;
 			try { return o.IsDistantGrabbable(); }
 			catch (Exception) { return false; }
+		}
+
+		// ---------- pointer setup ----------
+
+		/// <summary>While a board is open, the game's pointer reaches LaserMaxDistance (the scene's own reach comes back when the last board closes, RestorePointerReach).</summary>
+		private static void ExtendPointerReach()
+		{
+			try
+			{
+				FVRSceneSettings ss = GM.CurrentSceneSettings;
+				if (ss == null) return;
+				if (_reachScene != ss)
+				{
+					_reachScene = ss;
+					_reachOrig = ss.MaxPointingDistance;
+				}
+				if (ss.MaxPointingDistance < LaserMaxDistance)
+				{
+					StashBoardPlugin.Detail("Pointer reach " + _reachOrig.ToString("0.0") + " m -> " + LaserMaxDistance + " m while the board is open.");
+					ss.MaxPointingDistance = LaserMaxDistance;
+				}
+			}
+			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Could not extend the pointer's reach: " + ex.Message); }
+		}
+
+		private static void RestorePointerReach()
+		{
+			try
+			{
+				if (_reachScene != null && _reachOrig >= 0f && GM.CurrentSceneSettings == _reachScene) _reachScene.MaxPointingDistance = _reachOrig;
+			}
+			catch (Exception) { }
+			_reachScene = null;
+			_reachOrig = -1f;
+		}
+
+		/// <summary>
+		/// Layers the player's movement uses (standing on, stepping up, being blocked, teleporting). Its casts also hit
+		/// trigger colliders, so nothing of the board may be on these layers, or the player climbs onto the board and table.
+		/// </summary>
+		private static int MovementLayers()
+		{
+			int m = 0;
+			try
+			{
+				FVRMovementManager mm = GM.CurrentMovementManager;
+				if (mm != null) m = mm.LM_TeleCast.value | mm.LM_PointSearch.value;
+			}
+			catch (Exception) { }
+			int env = LayerMask.NameToLayer("Environment");
+			if (env >= 0) m |= 1 << env;
+			return m;
+		}
+
+		/// <summary>Pick a layer that the game's UI pointer raycasts against (same layer as the item spawner's buttons).</summary>
+		private void ChoosePointLayer()
+		{
+			_pointLayer = -1;
+			try
+			{
+				FVRMovementManager mm = GM.CurrentMovementManager;
+				if (mm == null || mm.Hands == null || mm.Hands.Length == 0 || mm.Hands[0] == null)
+				{
+					StashBoardPlugin.Log.LogWarning("The game's pointer is not ready (no hands found); the board can only be used by touch.");
+					return;
+				}
+				int mask = mm.Hands[0].PointingLayerMask.value;
+				int move = MovementLayers();
+				int best = -1;
+				int bestScore = -1;
+				List<string> all = new List<string>();
+				for (int i = 0; i < 32; i++)
+				{
+					if ((mask & (1 << i)) == 0) continue;
+					string n = LayerMask.LayerToName(i) ?? "";
+					bool moves = (move & (1 << i)) != 0;
+					all.Add(i + ":" + n + (moves ? " (movement)" : ""));
+					if (moves) continue; // the player would stand on the board
+					string l = n.ToLowerInvariant();
+					// Interactable first (the hand only reacts to interactive objects there), then UI-like layers; Default and AI bodies last
+					int score = 2;
+					if (i == 0 || l == "default") score = 0;
+					if (l.Contains("agent") || l.Contains("sosig")) score = 1;
+					if (l.Contains("interact")) score = 3;
+					if (l.Contains("point")) score += 4;
+					if (l.Contains("ui")) score += 3;
+					if (score > bestScore) { bestScore = score; best = i; }
+				}
+				StashBoardPlugin.Detail("Game pointer layers: " + string.Join(", ", all.ToArray()) + "; player movement layers 0x" + move.ToString("X8")
+					+ ", casts hit triggers: " + Physics.queriesHitTriggers + ".");
+				_pointLayer = best;
+				if (best >= 0) StashBoardPlugin.Detail("Using the game's pointer on layer " + best + " (" + LayerMask.LayerToName(best) + ")");
+				else StashBoardPlugin.Log.LogWarning("The game's pointer has no layer that player movement ignores; the board can only be used by touch.");
+			}
+			catch (Exception ex)
+			{
+				_pointLayer = -1;
+				StashBoardPlugin.Log.LogWarning("Could not set up the game's pointer; the board can only be used by touch: " + ex.Message);
+			}
+		}
+
+		private void AddPointable(GameObject go, BoardPointable.PointKind kind, object target)
+		{
+			AddPointable(go, kind, target, new Vector3(1f, 1f, 0.02f / Mathf.Max(0.001f, go.transform.lossyScale.z)));
+		}
+
+		/// <summary>size = collider size in the object's local units.</summary>
+		private void AddPointable(GameObject go, BoardPointable.PointKind kind, object target, Vector3 size)
+		{
+			if (_pointLayer < 0) return;
+			go.layer = _pointLayer;
+			BoxCollider bc = go.AddComponent<BoxCollider>();
+			bc.isTrigger = true;
+			bc.size = size;
+			BoardPointable p = go.AddComponent<BoardPointable>();
+			p.Owner = this;
+			p.Kind = kind;
+			p.Target = target;
+			p.MaxPointingRange = LaserMaxDistance;
+		}
+
+		// ---------- game pointer callbacks (called from the hands' Update) ----------
+
+		/// <summary>
+		/// The pointer is on a part of this board (the game's pointer, or the board's own with the grab-laser button held).
+		/// True if it points at something (an item, a usable button or handle): its beam shows lit.
+		/// </summary>
+		public bool OnPointed(BoardPointable p, FVRViveHand hand)
+		{
+			if (_closing || p == null || hand == null) return false;
+			int hi = HandIndex(hand);
+			Vector3 hitWorld;
+			Vector3 hitLocal;
+			bool hit = PointerRay(hand, out hitLocal, out hitWorld);
+			BoardButton b = p.Target as BoardButton;
+
+			// A window is open: only its own buttons
+			if (_modal != ModalKind.None)
+			{
+				if (b != null && Usable(b))
+				{
+					b.Hover = true;
+					HoverBuzz(hi, hand, b);
+					if (hand.Input.TriggerDown) Press(b, hand);
+					return true;
+				}
+				return false;
+			}
+
+			bool onGrid = p.Kind == BoardPointable.PointKind.Slot || p.Kind == BoardPointable.PointKind.Surface;
+			if (onGrid && hit) SlotHoverBuzz(hi, hand, hitLocal);
+			StashEntry pointed = p.Kind == BoardPointable.PointKind.Slot ? p.Target as StashEntry : (onGrid && hit ? EntryAt(hitLocal) : null);
+			bool on = false;
+			if (pointed != null && _slots.ContainsKey(pointed.Id))
+			{
+				on = true;
+				_tooltipEntry = pointed;
+				_tooltipLocal = hit ? hitLocal : _tooltipLocal;
+				_tooltipFrame = Time.frameCount;
+				if (_trashMode && hand.Input.TriggerDown)
+				{
+					DeleteEntry(pointed);
+					return true;
+				}
+				// Grip while the name window shows: take the item out into this hand
+				if (hand.Input.GripDown && _displayed.ContainsKey(pointed.Id))
+				{
+					_retrieveHand = hand;
+					_retrieveEntry = pointed;
+				}
+				// An icon: load the item now, or bring it from the other board (trigger or grip; with the grip it comes into the hand)
+				else if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(pointed.Id)) PressIcon(pointed, hand);
+			}
+
+			if (_dragHand >= 0 || b == null || !Usable(b)) return on;
+			b.Hover = true;
+			HoverBuzz(hi, hand, b);
+			if (b.IsHandle)
+			{
+				if (hand.Input.GripDown && hi >= 0) StartDrag(hi, hand, true, hitWorld, b);
+			}
+			else if (b.OnGrip != null && hand.Input.GripDown) Grip(b, hand);
+			else if (b.OnTake != null && hand.Input.GripDown && TakePointed(hand)) Take(b, hand, false);
+			else if (hand.Input.TriggerDown)
+			{
+				Press(b, hand);
+			}
+			return true;
+		}
+
+		public void OnPointEnded(BoardPointable p, FVRViveHand hand)
+		{
+			// Nothing to do: hover and the name window fade out by themselves when no longer pointed at.
+		}
+
+		private static int HandIndex(FVRViveHand hand)
+		{
+			FVRMovementManager mm = GM.CurrentMovementManager;
+			if (mm == null || mm.Hands == null) return -1;
+			for (int i = 0; i < mm.Hands.Length && i < 2; i++) if (mm.Hands[i] == hand) return i;
+			return -1;
+		}
+
+		/// <summary>The same pointing ray the game's UI pointer uses, hit against the board plane.</summary>
+		private bool PointerRay(FVRViveHand hand, out Vector3 hitLocal, out Vector3 hitWorld)
+		{
+			Vector3 origin = hand.Input.OneEuroPointingPos;
+			Vector3 dir = hand.Input.OneEuroPointRotation * Vector3.forward;
+			hitLocal = Vector3.zero;
+			hitWorld = Vector3.zero;
+			Plane plane = new Plane(transform.forward, transform.position);
+			Ray ray = new Ray(origin, dir);
+			float enter;
+			if (!plane.Raycast(ray, out enter) || enter <= 0f || enter > LaserMaxDistance * 2f) return false;
+			hitWorld = ray.GetPoint(enter);
+			hitLocal = transform.InverseTransformPoint(hitWorld);
+			hitLocal.z = 0f;
+			return true;
+		}
+
+		/// <summary>Press once per frame even if both the pointer and a touching hand report it.</summary>
+		private void Press(BoardButton b, FVRViveHand hand)
+		{
+			if (b.LastPressFrame == Time.frameCount) return;
+			b.LastPressFrame = Time.frameCount;
+			if (_dropdownOpen && b.Layer == 0 && b != (_ddAnchor ?? _groupButton)) CloseDropdown();
+			try { b.OnPress(); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Button " + b.Name + " failed: " + ex); }
+		}
+
+		/// <summary>Grip on a button that stands for an item (once per frame, as Press), with an empty hand.</summary>
+		private void Grip(BoardButton b, FVRViveHand hand)
+		{
+			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
+			b.LastPressFrame = Time.frameCount;
+			try { b.OnGrip(hand); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Grip on " + b.Name + " failed: " + ex); }
+		}
+
+		/// <summary>
+		/// A kind of round in the AMMO list can be taken by pointing: as items, only with the grab laser's button held (POINTER =
+		/// ALWAYS: any time). The pointer itself always works there (trigger chooses the kind).
+		/// </summary>
+		private static bool TakePointed(FVRViveHand hand)
+		{
+			return PointerAlways || GrabLaserHeld(hand);
+		}
+
+		/// <summary>Grip (a handful) or B / Y (one) on a kind of round in the AMMO list, with an empty hand.</summary>
+		private void Take(BoardButton b, FVRViveHand hand, bool one)
+		{
+			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
+			b.LastPressFrame = Time.frameCount;
+			try { b.OnTake(hand, one); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Taking rounds failed: " + ex); }
 		}
 	}
 }

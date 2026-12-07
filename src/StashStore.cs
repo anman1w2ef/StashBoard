@@ -2,52 +2,26 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Threading;
 using UnityEngine;
 
 namespace StashBoard
 {
-	/// <summary>Loads and saves stash.json. Writes go to a temp file first and keep a .bak copy.</summary>
+	/// <summary>Loads and saves stash.json (the file itself: SaveFile; a temp file first, a .bak copy kept).</summary>
 	public class StashStore
 	{
 		private readonly string _path;
+		private readonly SaveFile _file;
 		public StashData Data { get; private set; }
 
 		public StashStore(string path)
 		{
 			_path = path;
+			_file = new SaveFile(path);
 		}
 
 		public void Load()
 		{
-			Data = TryRead(_path);
-			if (Data == null && !File.Exists(_path))
-			{
-				// The game stopped between removing the old file and putting the new one in place: the new one is .tmp
-				Data = TryRead(_path + ".tmp");
-				if (Data != null) StashBoardPlugin.Log.LogWarning("stash.json was missing; loaded the last save (stash.json.tmp).");
-				else
-				{
-					Data = TryRead(_path + ".bak");
-					if (Data != null) StashBoardPlugin.Log.LogWarning("stash.json was missing; loaded stash.json.bak.");
-				}
-			}
-			if (Data == null && File.Exists(_path))
-			{
-				// Do not overwrite a file we could not read: move it aside and try the backup.
-				string corrupt = _path + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-				try
-				{
-					File.Move(_path, corrupt);
-					StashBoardPlugin.Log.LogError("stash.json could not be read. It was moved to " + corrupt);
-				}
-				catch (Exception ex)
-				{
-					StashBoardPlugin.Log.LogError("stash.json could not be read or moved: " + ex);
-				}
-				Data = TryRead(_path + ".bak");
-				if (Data != null) StashBoardPlugin.Log.LogWarning("Loaded stash from stash.json.bak instead.");
-			}
+			Data = _file.Load<StashData>(Parse, true); // a file that cannot be moved aside is written over, as before 1.3.2-a12
 			if (Data == null) Data = new StashData();
 			if (Data.Groups == null) Data.Groups = new List<StashGroup>();
 			if (Data.Pages == null) Data.Pages = new List<StashPage>();
@@ -67,6 +41,7 @@ namespace StashBoard
 				if (Data.Version < 2) StashBoardPlugin.Log.LogInfo("Stash moved to page sets (old pages are in Set1). Old file kept as stash.json.v1.bak");
 			}
 			Data.Version = 3;
+			Data.SavedBy = StashBoardPlugin.VersionLabel; // written with the next save
 			if (Data.Vise == null) Data.Vise = new StashVise();
 			if (Data.Vise.Items == null) Data.Vise.Items = new List<StashEntry>();
 			foreach (StashEntry e in Data.Vise.Items)
@@ -157,14 +132,7 @@ namespace StashBoard
 					added++;
 					items += n;
 				}
-				if (added > 0)
-				{
-					string tmp = sharedPath + ".tmp";
-					File.WriteAllText(tmp, JsonUtility.ToJson(shared, true));
-					File.Copy(sharedPath, sharedPath + ".bak", true);
-					File.Delete(sharedPath);
-					File.Move(tmp, sharedPath);
-				}
+				if (added > 0) SaveFile.WriteNow(sharedPath, new List<byte[]> { StashText.Bytes(JsonUtility.ToJson(shared, true)) });
 				File.Move(localPath, localPath + ".merged");
 				StashBoardPlugin.Log.LogInfo("Stash of profile " + profile + ": " + added + " set(s) with " + items + " item(s) added to the shared stash.");
 			}
@@ -176,25 +144,19 @@ namespace StashBoard
 
 		private static StashData TryRead(string path)
 		{
-			try
+			return SaveFile.Read<StashData>(path, Parse);
+		}
+
+		private static StashData Parse(string json)
+		{
+			StashData d = JsonUtility.FromJson<StashData>(json);
+			if (d != null && !json.Contains("\"Vise\":"))
 			{
-				if (!File.Exists(path)) return null;
-				string json = File.ReadAllText(path);
-				if (string.IsNullOrEmpty(json)) return null;
-				StashData d = JsonUtility.FromJson<StashData>(json);
-				if (d != null && !json.Contains("\"Vise\":"))
-				{
-					// No vise in the file (saved by 1.1.1 or earlier, or by test builds a1 / a2): it starts on.
-					d.Vise = new StashVise { On = 1 };
-					if (json.Contains("\"ViseItems\"")) TakeOldVise(d, json);
-				}
-				return d;
+				// No vise in the file (saved by 1.1.1 or earlier, or by test builds a1 / a2): it starts on.
+				d.Vise = new StashVise { On = 1 };
+				if (json.Contains("\"ViseItems\"")) TakeOldVise(d, json);
 			}
-			catch (Exception ex)
-			{
-				StashBoardPlugin.Log.LogError("Failed to read " + path + ": " + ex.Message);
-				return null;
-			}
+			return d;
 		}
 
 		/// <summary>
@@ -237,14 +199,8 @@ namespace StashBoard
 		// No line breaks or indents (about 30 % less text to make and write); the game reads it the same way.
 		// Only the pages that changed are made into text again (StashText).
 		private readonly StashText _text = new StashText();
-		private readonly object _writeLock = new object();
-		private List<byte[]> _pendingText;
 		private bool _saved;          // something was saved since the game started
 		private int _checked, _wrong; // saves compared with the whole stash made into text, and how many were not the same
-		private bool _writerBusy;
-		private volatile bool _lastWriteFailed;
-		private volatile string _writeError;
-		private volatile float _lastWriteMs = -1f;
 
 		/// <summary>
 		/// False if the stash could not be turned into text, or the last file write failed. check: also makes the whole stash
@@ -271,25 +227,18 @@ namespace StashBoard
 				}
 			}
 			float ms = (float)sw.Elapsed.TotalMilliseconds;
-			if (byPage && (check || (StashBoardPlugin.IsTest && StashBoardPlugin.DetailedLog.Value))) text = Check(text);
+			if (byPage && check) text = Check(text);
 			_saved = true;
-			lock (_writeLock)
-			{
-				_pendingText = text; // a newer save replaces one not written yet
-				if (!_writerBusy)
-				{
-					_writerBusy = true;
-					ThreadPool.QueueUserWorkItem(WriteLoop);
-				}
-			}
+			_file.Write(text); // a newer save replaces one not written yet
 			Perf.Saved(ms, StashText.Length(text), byPage ? _text.Made : -1, _text.Total);
-			PollWrites();
-			return !_lastWriteFailed;
+			_file.Poll();
+			return !_file.Failed;
 		}
 
 		/// <summary>
 		/// The text put together from the pages must be the same as the whole stash made into text: that one is used if not.
-		/// Test builds do this when a board closes, and at every save with Detailed log on; releases when the game quits.
+		/// Test builds do this when a board closes, releases when the game quits (it takes 30-40 ms with a big stash; until
+		/// 1.3.2-a10 test builds also did it at every save with Detailed log on: 27 saves, none different, but each a hitch in VR).
 		/// </summary>
 		private List<byte[]> Check(List<byte[]> text)
 		{
@@ -331,76 +280,23 @@ namespace StashBoard
 			WaitForWrites(waitMs);
 		}
 
-		private void WriteLoop(object state)
-		{
-			while (true)
-			{
-				List<byte[]> text;
-				lock (_writeLock)
-				{
-					text = _pendingText;
-					_pendingText = null;
-					if (text == null)
-					{
-						_writerBusy = false;
-						Monitor.PulseAll(_writeLock);
-						return;
-					}
-				}
-				System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-				string tmp = _path + ".tmp";
-				try
-				{
-					using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.Read, 65536))
-						foreach (byte[] b in text) fs.Write(b, 0, b.Length);
-					if (File.Exists(_path))
-					{
-						File.Copy(_path, _path + ".bak", true);
-						File.Delete(_path);
-					}
-					File.Move(tmp, _path);
-					_lastWriteFailed = false;
-				}
-				catch (Exception ex)
-				{
-					_lastWriteFailed = true;
-					_writeError = ex.ToString();
-				}
-				_lastWriteMs = (float)sw.Elapsed.TotalMilliseconds;
-			}
-		}
-
-		/// <summary>Main thread: report a failed write in the log (the thread does not log itself).</summary>
+		/// <summary>Main thread: a failed file write into the log.</summary>
 		public void PollWrites()
 		{
-			string err = _writeError;
-			if (err == null) return;
-			_writeError = null;
-			StashBoardPlugin.Log.LogError("Failed to save stash: " + err);
+			_file.Poll();
 		}
 
 		/// <summary>The last file write failed (disk full, file locked ...).</summary>
-		public bool WriteFailed { get { return _lastWriteFailed; } }
+		public bool WriteFailed { get { return _file.Failed; } }
 
 		/// <summary>Milliseconds the last file write took in the background; -1 if none yet.</summary>
-		public float LastWriteMs { get { return _lastWriteMs; } }
+		public float LastWriteMs { get { return _file.LastWriteMs; } }
 
 		/// <summary>Wait (up to the time given) until everything saved is in the file. For quitting the game.</summary>
 		public void WaitForWrites(int ms)
 		{
-			DateTime end = DateTime.UtcNow.AddMilliseconds(ms);
-			lock (_writeLock)
-			{
-				while (_writerBusy)
-				{
-					int left = (int)(end - DateTime.UtcNow).TotalMilliseconds;
-					if (left <= 0) break;
-					Monitor.Wait(_writeLock, left);
-				}
-			}
-			PollWrites();
+			_file.WaitForWrites(ms);
 		}
-
 	}
 
 #pragma warning disable 0649 // filled in by JsonUtility

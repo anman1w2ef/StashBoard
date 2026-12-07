@@ -203,7 +203,7 @@ namespace StashBoard
 
 		// No minimum for the longer side: a pistol magazine or a grenade fits 1x1 (pistols and rifle magazines are longer than one cell anyway).
 		private static List<float> DefaultMinLong() { return new List<float>(); }
-		// Taller than 16 cm -> at least 2 cells: rifles are 2 high.
+		// No minimum for the shorter side either (a rifle is as many cells high as it measures).
 		private static List<float> DefaultMinShort() { return new List<float>(); }
 
 		private static SizeRuleFile CreateDefault()

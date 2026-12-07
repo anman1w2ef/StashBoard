@@ -11,8 +11,9 @@ namespace StashBoard
 	/// Rounds go into a set by themselves: let go of in front of the AMMO tab, taken out there with B / Y (from the hand, a magazine, a
 	/// clip or a speedloader), or by UNLOAD TABLE (the loose rounds on the table and those in the magazines lying on it). They go onto
 	/// stacks with the same kind in the set that have room (stacks of only that kind first), then into the set's first free cells, page by
-	/// page from the top left. What finds no place stays where it is (in its magazine, in the hand, on the table); only rounds let go of in
-	/// front of the tab fall, as anywhere. The data is changed first; boards that show the page follow.
+	/// page from the top left: lying down, and rounds longer than a cell (rockets) also standing up where lying down they do not fit (until
+	/// 1.3.2-a18 only lying down). What finds no place stays where it is (in its magazine, in the hand, on the table); only rounds let go
+	/// of in front of the tab fall, as anywhere. The data is changed first; boards that show the page follow.
 	/// </summary>
 	public partial class Board
 	{
@@ -122,24 +123,41 @@ namespace StashBoard
 			return false;
 		}
 
-		/// <summary>New stacks in the set's first free cells. Returns how many rounds found none.</summary>
+		/// <summary>
+		/// New stacks in the set's first free cells, page by page: lying down while they fit on the page, then (rounds longer than a
+		/// cell, such as rockets) standing up in the gaps left there. Returns how many rounds found no place.
+		/// </summary>
 		private int NewStacks(StashGroup g, FVRFireArmRound r, string text, int max, int n)
 		{
 			if (CheckStorable(r) != null) return n;
 			Bounds b = ComputeLocalBounds(r.transform);
-			Quaternion rot = OrientForBoard(Quaternion.LookRotation(Vector3.right, Vector3.up), b, null, false); // lying down, pointing right
-			int w, h;
+			Quaternion lying = OrientForBoard(Quaternion.LookRotation(Vector3.right, Vector3.up), b, null, false); // lying down, pointing right
+			Quaternion standing = Quaternion.AngleAxis(90f, Vector3.forward) * lying; // turned a quarter in the board's plane: pointing up
+			int lw, lh, sw, sh;
 			string src;
 			float longCm, shortCm, depth;
-			Footprint(r, b, rot, out w, out h, out src, out longCm, out shortCm, out depth);
+			Footprint(r, b, lying, out lw, out lh, out src, out longCm, out shortCm, out depth);
+			Footprint(r, b, standing, out sw, out sh, out src, out longCm, out shortCm, out depth);
+			bool canStand = sw != lw || sh != lh; // (a round as wide as long has one footprint)
+			int stood = 0;
 			StashEntry first = null;
 			foreach (StashPage p in g.Pages)
 			{
 				if (p == null || p.Entries == null) continue;
 				int x, y;
 				bool any = false;
-				while (n > 0 && FirstFree(g, p, w, h, out x, out y))
+				while (n > 0)
 				{
+					Quaternion rot = lying;
+					int w = lw, h = lh;
+					if (!FirstFree(g, p, w, h, out x, out y))
+					{
+						if (!canStand || !FirstFree(g, p, sw, sh, out x, out y)) break;
+						rot = standing;
+						w = sw;
+						h = sh;
+						stood++;
+					}
 					if (first == null)
 					{
 						first = ScanToEntry(r, 0);
@@ -149,9 +167,6 @@ namespace StashBoard
 							return n;
 						}
 						first.Caliber = CaliberOf(r);
-						first.LocalRot = rot;
-						first.W = w;
-						first.H = h;
 						first.LongCm = longCm;
 						first.ShortCm = shortCm;
 						first.SizeRev = SizeRules.RulesRevision;
@@ -162,6 +177,9 @@ namespace StashBoard
 					e.Id = Guid.NewGuid().ToString("N");
 					e.X = x;
 					e.Y = y;
+					e.LocalRot = rot;
+					e.W = w;
+					e.H = h;
 					int here = Mathf.Min(n, max);
 					for (int i = 1; i < here; i++) e.Proxies.Add(text);
 					p.Entries.Add(e);
@@ -178,25 +196,25 @@ namespace StashBoard
 						}
 				if (n <= 0) break;
 			}
+			if (stood > 0) StashBoardPlugin.Detail("Rounds: " + stood + " new stack(s) of " + Named(r) + " stand up (" + sw + "x" + sh + "); lying down (" + lw + "x" + lh + ") they did not fit there.");
 			return n;
 		}
 
 		/// <summary>The first free place on a page, row by row from the top left.</summary>
 		private static bool FirstFree(StashGroup g, StashPage p, int w, int h, out int x, out int y)
 		{
-			for (y = 0; y + h <= g.Rows; y++)
-				for (x = 0; x + w <= g.Cols; x++)
+			PageLayout layout = SetLayout(g); // the set's grid as the board shows it (until 1.3.2-a11 its size unchecked)
+			for (y = 0; y + h <= layout.Rows; y++)
+				for (x = 0; x + w <= layout.Cols; x++)
 				{
+					if (!layout.IsFree(p, x, y, w, h)) continue;
 					bool free = true;
-					foreach (StashEntry e in p.Entries)
-						if (x < e.X + e.W && e.X < x + w && y < e.Y + e.H && e.Y < y + h) { free = false; break; }
-					if (!free) continue;
 					// the rest of a stack just taken comes back to its place in a moment
 					foreach (Board b in All)
 					{
 						if (b == null) continue;
 						foreach (Remainder m in b._remainders)
-							if (m.Page == p && x < m.From.X + m.From.W && m.From.X < x + w && y < m.From.Y + m.From.H && m.From.Y < y + h) free = false;
+							if (m.Page == p && PageLayout.Overlap(x, y, w, h, m.From.X, m.From.Y, m.From.W, m.From.H)) free = false;
 					}
 					if (free) return true;
 				}

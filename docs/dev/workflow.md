@@ -8,7 +8,7 @@
 ## テスト版を渡す
 
 1. コードを変えたら、`src/Plugin.cs` の `VersionLabel` を次のテスト版の表記にします（例：`1.3.0-a2`）。新しい版に入るときは `Version` も上げます。
-2. 倉庫データに関わる変更なら、`--backup-stash` を付けます。
+2. 倉庫データに関わる変更なら、`--backup-stash` を付けます。全プロファイル共通のセーブ（StashBoard の `stash.json`・`deleted.json`・`ammo.json` と、SafehouseProgression のフォルダ）を `stash_backups\` に写します。
 3. `dotnet run --project tools/Pack -- 1.3.0-a2 [--backup-stash]` を実行します。次のものが作られます。
    - `G:\倉庫\H3VR_mod\Stashboard\1.3.0_work\1.3.0-a2\`
      - `StashBoard-1.3.0-a2-test.zip`（Gale に取り込む用）

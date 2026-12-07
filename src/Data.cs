@@ -12,6 +12,8 @@ namespace StashBoard
 	public class StashData
 	{
 		public int Version = 2;
+		// The StashBoard that saved the file (VersionLabel, since 1.3.2): one that is older says so and keeps a copy (Backups.cs)
+		public string SavedBy;
 		public List<StashGroup> Groups = new List<StashGroup>();
 		public int CurrentGroup;
 		public bool PanelClosed; // the board's right-hand panel folded away (< / > button)

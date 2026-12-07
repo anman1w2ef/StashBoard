@@ -16,7 +16,6 @@ namespace StashBoard
 	/// </summary>
 	public partial class Board
 	{
-		private bool _ammoSlot;                      // this board is the AMMO tab's slot (a small board, IsMini)
 
 		// ---- on the board: the controls
 		private GameObject _ammoRoot;                // all of it (hidden with the other tabs)
@@ -114,7 +113,7 @@ namespace StashBoard
 			_ammoDownIcon = AttachIcon(_ammoDown, _ddDown);
 			_ammoBarTop = top - ab - 0.006f * u;
 			_ammoBarBot = listBot + ab + 0.006f * u;
-			_ammoBar = MakeMeshObject("AmmoBar", ar, new Vector3(scx, 0f, -0.003f), new Mesh(), _matIcon);
+			_ammoBar = MakeMeshObject("AmmoBar", ar, new Vector3(scx, 0f, -0.003f), Own(new Mesh()), _matIcon);
 			_ammoEmptyText = MakeText("AmmoEmpty", new Vector3((l0 + l1) / 2f, (top + listBot) / 2f, -0.003f), 0.0022f * u, TextAnchor.MiddleCenter);
 			_ammoEmptyText.alignment = TextAlignment.Center;
 			_ammoEmptyText.color = _pal.Muted;
@@ -135,7 +134,7 @@ namespace StashBoard
 				b.Label.anchor = TextAnchor.MiddleLeft;
 				b.Label.characterSize = 0.0023f * u;
 				b.Label.transform.localPosition = new Vector3(bx0 + 0.008f * u, y, -0.004f);
-				MakeMeshObject("AmmoCycleV", ar, new Vector3(r1 - 0.012f * u, y, -0.004f), ArrowMesh(0.013f * u, 0.009f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f)), _matIcon);
+				MakeMeshObject("AmmoCycleV", ar, new Vector3(r1 - 0.012f * u, y, -0.004f), Own(ArrowMesh(0.013f * u, 0.009f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f))), _matIcon);
 				_ammoCyc[i] = b;
 			}
 			// [FULL]  v  [+1] over [+5]: into the slot under it
@@ -146,7 +145,7 @@ namespace StashBoard
 			_ammoLoad[2] = AddButton("+5", new Vector3(r1 - fewW / 2f, loadTop - loadH + fewH / 2f, -0.002f), new Vector2(fewW, fewH), () => PressLoad(2), 0, ar);
 			foreach (BoardButton b in _ammoLoad) b.Label.characterSize = 0.0021f * u;
 			_ammoLoad[0].Label.characterSize = 0.0025f * u;
-			MakeMeshObject("AmmoInto", ar, new Vector3((r0 + fullW + r1 - fewW) / 2f, yLoad, -0.003f), ArrowMesh(0.026f * u, 0.026f * u, 2, _pal.Muted), _matIcon);
+			MakeMeshObject("AmmoInto", ar, new Vector3((r0 + fullW + r1 - fewW) / 2f, yLoad, -0.003f), Own(ArrowMesh(0.026f * u, 0.026f * u, 2, _pal.Muted)), _matIcon);
 
 			float slotTop = loadTop - loadH - 0.008f * u, slotBot = _panelBot + 0.012f * u;
 			_slotSize = Mathf.Max(0.06f * u, Mathf.Min(rightW, slotTop - slotBot));
@@ -174,7 +173,7 @@ namespace StashBoard
 			BoardButton b = AddButton("", new Vector3((x0 + x1) / 2f, y, -0.002f), new Vector2(x1 - x0, th), onPress, 0, parent);
 			b.Label.anchor = TextAnchor.MiddleLeft;
 			b.Label.transform.localPosition = new Vector3(x0 + 0.062f * u, y, -0.004f);
-			MakeMeshObject(name + "V", parent, new Vector3(x0 + 0.026f * u, y, -0.004f), ArrowMesh(0.020f * u, 0.013f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f)), _matIcon);
+			MakeMeshObject(name + "V", parent, new Vector3(x0 + 0.026f * u, y, -0.004f), Own(ArrowMesh(0.020f * u, 0.013f * u, 2, new Color(0.92f, 0.93f, 0.90f, 1f))), _matIcon);
 			ToParent(MakeQuad(name + "Separator", new Vector3(x0 + 0.048f * u, y, -0.0035f), new Vector2(0.003f * u, th * 0.62f), _matIcon), parent);
 			return b;
 		}
@@ -570,7 +569,7 @@ namespace StashBoard
 			return b != null && b.OnTake != null;
 		}
 
-		/// <summary>A handful (as many as can be palmed), or one round, into an empty hand.</summary>
+		/// <summary>A handful (as many as can be palmed; with Smart Ammo Palming, what the other hand's magazine takes), or one round, into an empty hand.</summary>
 		private void TakeAmmo(RoundKind k, FVRViveHand hand, bool one)
 		{
 			if (k == null || hand == null || hand.CurrentInteractable != null) return;
@@ -592,7 +591,9 @@ namespace StashBoard
 				Flash(L("Could not load " + k.Name, k.Name + " を読み込めませんでした"));
 				return;
 			}
-			int want = one ? 1 : Mathf.Min(have, ItemState.StackMax(round));
+			int max = ItemState.StackMax(round);
+			int smart = ItemState.PalmCount(round, hand, max); // Smart Ammo Palming: what the other hand's magazine still takes
+			int want = one ? 1 : Mathf.Min(have, smart);
 			int got = TakeRounds(_ammoGroup, k, want);
 			if (got == 0)
 			{
@@ -611,7 +612,8 @@ namespace StashBoard
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Could not put " + k.Name + " into the hand: " + ex); }
 			_ammoNext = 0f;
 			_ammoDirty = true;
-			StashBoardPlugin.Detail("Ammo: took " + got + " " + k.Name + " (" + k.Id + ") from " + _ammoGroup.Name + ".");
+			StashBoardPlugin.Detail("Ammo: took " + got + " " + k.Name + " (" + k.Id + ") from " + _ammoGroup.Name
+				+ (!one && smart < max ? " (Smart Ammo Palming: " + smart + " of " + max + ")" : "") + ".");
 		}
 
 		private static string TakesOnly(RoundKind k)
@@ -635,7 +637,7 @@ namespace StashBoard
 		/// <summary>The small board that is this board's slot (null while the tab is not shown).</summary>
 		private Board SlotBoard()
 		{
-			return _miniBoard != null && !_miniBoard._closing && _miniBoard._ammoSlot ? _miniBoard : null;
+			return _miniBoard != null && !_miniBoard._closing && _miniBoard.IsAmmoSlot ? _miniBoard : null;
 		}
 
 		/// <summary>The slot: one cell, filling its place on the panel.</summary>
@@ -689,7 +691,7 @@ namespace StashBoard
 			}
 			if (!_ammoCal.HasValue || _ammoCal.Value != type)
 			{
-				Flash(L("It takes " + RoundName(type), "このマガジンの口径は " + RoundName(type) + " です"));
+				Flash(L("It takes " + RoundName(type), "入る弾は " + RoundName(type) + " です"));
 				return;
 			}
 			if (loaded >= cap)
@@ -762,7 +764,8 @@ namespace StashBoard
 				Flash(lack);
 				return;
 			}
-			int done = LoadInto(sb, d, load, need);
+			List<FVRFireArmChamber> launcher = ItemState.SingleUseChambers(o);
+			int done = launcher != null ? LoadLauncher(sb, d, launcher, load, need) : LoadInto(sb, d, load, need);
 			if (done < 0)
 			{
 				Flash(L("What is in the slot cannot be saved, so it was not filled", "スロットの中身を保存できないため、込めませんでした"));
@@ -813,6 +816,41 @@ namespace StashBoard
 			sb.RefreshCountText(d.Entry);
 			StashBoardPlugin.Log.LogInfo("Ammo: " + done + " round(s) from " + _ammoGroup.Name + " into " + d.Entry.DisplayName + ".");
 			return done;
+		}
+
+		/// <summary>
+		/// A single-use launcher (M72, AT4, RPG-26, RPO "Shmel" ...): the rounds leave the stash and go into its stored chambers, and
+		/// it is loaded again from that data. Loaded into the gun itself, its script would still count it as fired (each mod has
+		/// its own), so it comes back as new instead, loaded with those rounds (the author's request, 2026-12-07). Returns how many
+		/// went in. Rounds taken that did not go in fall out in front of the slot.
+		/// </summary>
+		private int LoadLauncher(Board sb, Displayed d, List<FVRFireArmChamber> chambers, List<RoundKind> load, Dictionary<RoundKind, int> need)
+		{
+			Dictionary<RoundKind, int> got = new Dictionary<RoundKind, int>();
+			foreach (KeyValuePair<RoundKind, int> kv in need) got[kv.Key] = TakeRounds(_ammoGroup, kv.Key, kv.Value);
+			List<FireArmRoundClass> add = new List<FireArmRoundClass>();
+			foreach (RoundKind k in load)
+			{
+				if (got[k] <= 0) break;
+				got[k]--;
+				add.Add(k.Class);
+			}
+			foreach (KeyValuePair<RoundKind, int> kv in got)
+			{
+				if (kv.Value > 0) StashBoardPlugin.Log.LogWarning("Ammo: " + kv.Value + " " + kv.Key.Name + " did not go in; they are in front of the slot.");
+				for (int i = 0; i < kv.Value; i++)
+					ItemState.SpawnLoose(LookupObject(kv.Key.Id), transform.TransformPoint(_slotCenter) - transform.forward * 0.15f + UnityEngine.Random.insideUnitSphere * 0.03f, transform.rotation);
+			}
+			if (add.Count == 0) return 0;
+			StashEntry e = d.Entry;
+			if (e.Parts == null) e.Parts = new List<PartState>();
+			ItemState.LoadAsNewInData(e.Parts, chambers, add);
+			Ammo.Save(); // before the stash: should the game stop in between, rounds are there twice rather than lost
+			sb.DropShown(e); // loaded again from the data (SyncShared)
+			sb._syncDue = true;
+			sb._syncAt = 0f;
+			StashBoardPlugin.Log.LogInfo("Ammo: " + add.Count + " round(s) from " + _ammoGroup.Name + " into " + e.DisplayName + " (a single-use launcher: loaded again as new).");
+			return add.Count;
 		}
 
 		/// <summary>A shown item's data is made from what it is like now.</summary>

@@ -17,7 +17,10 @@ using System.Text.RegularExpressions;
 //          1.3.0     release: package\ files as they are (the CHANGELOG heading must be "## 1.3.0 - YYYY-MM-DD");
 //                    zip StashBoard-1.3.0.zip
 //          It must equal VersionLabel in src\Plugin.cs, and be Version or Version-<letter><number>.
-// --backup-stash  copy the shared stash.json to <work>\stash_backups\<date_time>_<label>テスト前\ first
+// --backup-stash  first copy the saves every profile shares to <work>\stash_backups\<date_time>_<label>テスト前\:
+//                 StashBoard's stash.json, deleted.json and ammo.json, and the SafehouseProgression folder
+//                 (Documents\My Games\H3VR\SafehouseProgressionModeFeat1: its hideouts are saved there for every profile,
+//                 and a test in one profile overwrote another's hideout on 2026-12-07)
 // --no-build      use bin\StashBoard.dll as it is
 // --force         write into an output folder that already exists
 // --work <dir>    the work folder (default: env STASHBOARD_WORK, else G:\倉庫\H3VR_mod\Stashboard)
@@ -80,7 +83,7 @@ internal static class Program
 		}
 		if (!File.Exists(dll)) throw new Exception("bin/StashBoard.dll not found. Build first.");
 		DateTime newestSrc = DateTime.MinValue;
-		foreach (string f in Directory.GetFiles(Path.Combine(root, "src"), "*.cs"))
+		foreach (string f in Directory.GetFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories))
 			if (File.GetLastWriteTimeUtc(f) > newestSrc) newestSrc = File.GetLastWriteTimeUtc(f);
 		if (File.GetLastWriteTimeUtc(dll) < newestSrc) Console.WriteLine("WARNING: bin/StashBoard.dll is older than the newest file in src/.");
 
@@ -127,8 +130,13 @@ internal static class Program
 			Add(z, "StashBoard.dll", File.ReadAllBytes(dll));
 		}
 		File.Copy(dll, Path.Combine(outDir, "StashBoard-" + label + ".dll"), true);
-		foreach (string f in Directory.GetFiles(Path.Combine(root, "src"), "*.cs"))
-			File.Copy(f, Path.Combine(outDir, "src", Path.GetFileName(f)), true);
+		string srcRoot = Path.Combine(root, "src");
+		foreach (string f in Directory.GetFiles(srcRoot, "*.cs", SearchOption.AllDirectories))
+		{
+			string to = Path.Combine(Path.Combine(outDir, "src"), f.Substring(srcRoot.Length).TrimStart('\\', '/'));
+			Directory.CreateDirectory(Path.GetDirectoryName(to));
+			File.Copy(f, to, true);
+		}
 
 		string sha;
 		using (SHA256 s = SHA256.Create()) sha = BitConverter.ToString(s.ComputeHash(File.ReadAllBytes(dll))).Replace("-", "").ToLowerInvariant();
@@ -158,7 +166,28 @@ internal static class Program
 		string dir = Path.Combine(work, "stash_backups", DateTime.Now.ToString("yyyy-MM-dd_HHmm") + "_" + label + "テスト前");
 		Directory.CreateDirectory(dir);
 		File.Copy(stash, Path.Combine(dir, "stash.json"), true);
+		foreach (string name in new[] { "deleted.json", "ammo.json" })
+		{
+			string f = Path.Combine(Path.GetDirectoryName(stash), name);
+			if (File.Exists(f)) File.Copy(f, Path.Combine(dir, name), true);
+		}
 		Console.WriteLine("Stash backed up to " + dir);
+
+		string safehouse = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "My Games", "H3VR", "SafehouseProgressionModeFeat1");
+		if (Directory.Exists(safehouse))
+		{
+			int n = CopyFolder(safehouse, Path.Combine(dir, "SafehouseProgressionModeFeat1"));
+			Console.WriteLine("SafehouseProgression saves backed up too (" + n + " file(s))");
+		}
+	}
+
+	private static int CopyFolder(string from, string to)
+	{
+		int n = 0;
+		Directory.CreateDirectory(to);
+		foreach (string f in Directory.GetFiles(from)) { File.Copy(f, Path.Combine(to, Path.GetFileName(f)), true); n++; }
+		foreach (string d in Directory.GetDirectories(from)) n += CopyFolder(d, Path.Combine(to, Path.GetFileName(d)));
+		return n;
 	}
 
 	private static void Add(ZipArchive z, string name, byte[] data)

@@ -106,7 +106,7 @@ namespace StashBoard
 				if (o == null || o.Elements == null) continue;
 				foreach (VaultElement el in o.Elements)
 				{
-					Dictionary<string, string> flags = Flat(el != null ? el.Flags : null);
+					Dictionary<string, string> flags = VaultFlags.Flat(el != null ? el.Flags : null);
 					foreach (KeyValuePair<string, string> kv in flags)
 					{
 						if (!kv.Key.StartsWith("Modul", StringComparison.Ordinal) || kv.Key.Length <= 5 || string.IsNullOrEmpty(kv.Value)) continue;
@@ -155,21 +155,6 @@ namespace StashBoard
 				return names;
 			}
 			catch (Exception) { return null; }
-		}
-
-		private static Dictionary<string, string> Flat(SerializableStringDictionary d)
-		{
-			Dictionary<string, string> r = new Dictionary<string, string>();
-			if (d == null) return r;
-			if (d.dictionary != null && d.dictionary.Count > 0)
-			{
-				foreach (KeyValuePair<string, string> kv in d.dictionary) r[kv.Key] = kv.Value;
-				return r;
-			}
-			if (d._keys != null && d._values != null)
-				for (int i = 0; i < d._keys.Length && i < d._values.Length; i++)
-					if (d._keys[i] != null) r[d._keys[i]] = d._values[i];
-			return r;
 		}
 	}
 }

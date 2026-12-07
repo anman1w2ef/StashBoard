@@ -1,6 +1,6 @@
 # StashBoard
 
-A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns, magazines, ammo and gear on a board instead of gun racks: they come back exactly as you stored them, and items on pages you are not looking at are not spawned, so they cost your PC nothing.
+A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns, magazines, ammo and gear on a board instead of gun racks: they come back as you stored them (with [a few exceptions](#what-does-not-come-back-as-stored)). Only the page you are looking at is in the scene: however big your stash is, the rest is not drawn (pages around it may be loaded into memory ahead, so they open fast).
 
 ![StashBoard](https://i.imgur.com/iZaf9IC.jpeg)
 
@@ -9,7 +9,9 @@ A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns,
 > **Requires** [Sodalite](https://thunderstore.io/c/h3vr/p/nrgill28/Sodalite/) 1.5.2 or later.
 > **All your mod profiles share one stash:** use the same StashBoard version in every profile (see [Your data](#your-data)).
 
-**New in 1.3:** **AMMO** finds your loose rounds and fills magazines with them. **DELETED** keeps the items you deleted, so you can take them back. MINI PAGE is now called SIDE PAGE. See the Changelog tab.
+**New in 1.3:** **AMMO** finds your loose rounds and fills magazines with them. **DELETED** keeps the items you deleted, so you can take them back. MINI PAGE is now called SIDE PAGE.
+
+**New in 1.3.2:** your stash is **backed up** each time the game starts, and a profile with an older StashBoard keeps a copy before it can lose anything. Opening a board turns off **leaderboard scores** until you load another scene. See the Changelog tab.
 
 ## Quick start
 
@@ -32,7 +34,8 @@ A grid stash for H3VR, inspired by H3VR2 and Escape from Tarkov. Keep your guns,
 - **Ammo stacks:** choose how many rounds one cell holds.
 - **More than one board** at a time.
 - **Fast pages:** preloading, pages kept ready and icons for heavy items, adjustable to your PC.
-- **Comes back with your scene save**, and the board's help texts can be shown in English or Japanese.
+- **Comes back with your scene save:** each board where it was, on its page, with its side panel and the vise as they were. The board's help texts can be shown in English or Japanese.
+- **Backups** of your stash each time the game starts (see [Your data](#your-data)).
 
 Each card shows the item's name (top right), caliber (bottom left) and rounds (bottom right): how many are in a stack, or how full a magazine or gun is, like `17/30` (`1+17/30`: one more in the chamber). Fuel tanks and batteries show a percentage, like `35%`.
 
@@ -78,7 +81,7 @@ Four tabs on the panel right of the grid. It starts with **OFF** each time you o
 | Take a handful | Hold **B / Y**, point at a kind and grip. Or put your hand at its name and grip. |
 | Take one round | Put your hand at its name and press **B / Y** (touchpad up with classic controls). |
 | Put rounds back | Let go of them in front of the tab. Or press **B / Y** there while you hold rounds, a magazine, a clip or a speedloader. They go into the set chosen at the top. |
-| Fill a magazine | Put it into the slot, choose a kind with the trigger, then press **FULL**, **+1** or **+5**. Clips, speedloaders, belt boxes and M134 ammo boxes work too. |
+| Fill a magazine | Put it into the slot, choose a kind with the trigger, then press **FULL**, **+1** or **+5**. Clips, speedloaders, belt boxes and M134 ammo boxes work too, and so do used single-use launchers (M72, and mod launchers such as AT4 and RPG-26). |
 | Fill it with several kinds | Turn on **USE CYCLE** and choose a kind for each row. Rows are loaded from the bottom up, again and again, so the top row is fired first. The buttons become **+1 CYCLE** and **+3 CYCLE**. |
 
 Rounds put back go onto stacks of the same kind first, then into the first free cells. Rounds that do not fit stay where they are; only the ones you let go of fall.
@@ -134,7 +137,7 @@ The first time you open a page after starting the game, it takes a while; a page
 | Tab | Setting | Default | What it does |
 |---|---|---|---|
 | **LOADING** | Items at once | 8 | Items loaded at the same time (1 - 16). More fills pages faster, but the game may stutter more. |
-| **PRELOAD** | Preload | ON | Loads nearby pages in the background, so they open fast. Uses more memory; pauses by itself while the PC is low on memory. |
+| **PRELOAD** | Preload | ON | Loads nearby pages in the background, so they open fast. Starts once the page and the vise have loaded. Uses more memory; pauses by itself while the PC has less than 1 GB of memory left. |
 | | Pages around | 1 | Pages before and after the current one (0 - 10). |
 | | Other sets | ON | Also the page each other set opens on. |
 | | Around other sets | 0 | Pages before and after those (0 - 10). |
@@ -146,7 +149,20 @@ The first time you open a page after starting the game, it takes a while; a page
 | | Modular as icons | OFF | Every Modular Workshop gun shows as an icon until you use it. |
 | **DEBUG** | Stats panel | OFF | Memory and loading figures next to the board. |
 | | MB on cards | OFF | About how heavy each item is, top left of its card (an estimate). |
-| | Detailed log | OFF | More in the log, such as item sizes. Turn it on when reporting a problem. |
+| | Detailed log | OFF | More in the log, such as item sizes, and every 30 s a line about the whole game (fps, graphics card), even with the board closed. Turn it on when reporting a problem. |
+
+## What does not come back as stored
+
+StashBoard keeps most of what the game's own saves forget, but not everything yet:
+
+- **Fired casings in the chamber** of bolt-action rifles, pistols and most other guns are gone when the gun comes back. Revolvers, break-action guns and derringers keep them.
+- **What is in the chamber** of a few special guns is not kept, such as revolving shotguns, mortars, the PIAT and air guns.
+- **Armed explosives** (a grenade with its pin pulled, its lever let go or its fuse lit, a lit stick grenade, armed C4) are stored as new ones: the pin is back in. The armed one you let go of is replaced by a new one on the board.
+- **Guns in a bag or rig** do not keep a folded stock, or how far a break-action gun was open (fired casings in them are kept).
+- **Guns with several chambers** (revolvers ...): with empty chambers between loaded ones and no fired casing in them, the rounds can move up to the first chambers.
+- **The Carl Gustaf's handle** comes back pushed in.
+
+Found something else? Please report it (see [Links](#links)).
 
 ## Card colors and warnings
 
@@ -155,14 +171,16 @@ The first time you open a page after starting the game, it takes a while; a page
 | **Yellow card** | The item, or a part of it, is from a mod that is not installed. It is not loaded; point at it to see which mods are missing. Its data is kept and it comes back once the mod is installed. |
 | **Orange card** | The item could not be loaded (see the log). |
 | **Red footprint** while placing | The item does not fit there; the top panel says why. |
-| **PC MEMORY LOW** on the top panel | Windows is low on memory (RAM + page file), so preloading is paused. A bigger page file helps. |
+| **PC MEMORY LOW** on the top panel | Windows has less than 1 GB of memory left (RAM + page file), so preloading is paused. A bigger page file helps. |
 
 ## Your data
 
 - **Stash** (items, pages, sets and their settings): `C:\Users\<you>\AppData\LocalLow\RUST LTD\Hot Dogs Horseshoes and Hand Grenades\StashBoard\stash.json`. The save before the last one is `stash.json.bak` in the same folder.
 - **Deleted items** (the DELETED list): `deleted.json` in the same folder.
 - **The AMMO tab** (what is in its slot, and the cycles): `ammo.json` in the same folder.
+- **Backups:** each time the game starts, these files (and `sizes.json`) are copied into `backups\<date_time>\` in the same folder, if they changed since the last copy. The 5 newest copies and the newest of each of the last 7 days are kept. To go back to one, close the game and copy its files over the ones in the StashBoard folder.
 - **All mod profiles share this stash.** Use the same StashBoard version in all of them: an older version leaves out what it does not know (such as the vise and what is on it) when it saves.
+  - From 1.3.2 on, a profile with an older StashBoard notices this. It keeps a copy of the files first (in `backups`, in a folder ending with `_from-<version>`) and warns you on the board and in the log. Versions before 1.3.2 cannot do this.
 - **Settings file:** `BepInEx/config/anman.StashBoard.cfg` in each profile. It has the PERFORMANCE settings, where the board opens (`[Spawn]`: by default 1.25 m in front of your head and 0.125 m above it), its colors (`[Color]`) and vibration (`[Haptics]`).
 
 ## Performance tips

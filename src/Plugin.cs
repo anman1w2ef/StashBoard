@@ -19,9 +19,9 @@ namespace StashBoard
 	{
 		public const string Guid = "anman.StashBoard";
 		public const string PluginName = "StashBoard";
-		public const string Version = "1.3.1";
+		public const string Version = "1.3.2";
 		// Shown in the log; test builds get a letter (Version itself must stay numeric for BepInEx and Thunderstore)
-		public const string VersionLabel = "1.3.1";
+		public const string VersionLabel = "1.3.2";
 		public static readonly bool IsTest = VersionLabel != Version;
 
 		internal static ManualLogSource Log;
@@ -70,6 +70,7 @@ namespace StashBoard
 			if (Store != null) Store.Quit(5000);
 			Deleted.WaitForWrites(3000);
 			Ammo.WaitForWrites(3000);
+			GpuMemory.Stop();
 		}
 
 		private void Awake()
@@ -77,29 +78,31 @@ namespace StashBoard
 			Log = Logger;
 			Cfg = Config;
 
-			// OPTIONS > PERFORMANCE: one section per tab, keys named like the rows
-			ItemsAtOnce = Config.Bind("Loading", "ItemsAtOnce", 8, "Items at once: how many items of a page load at the same time (1 - 16). More = the page fills faster, but the game may stutter more while it loads.");
-			Preload = Config.Bind("Preload", "Preload", true, "Preload: loads the items of nearby pages in the background, so they open faster the first time. What it loads stays in memory until the game restarts. Pauses by itself while the PC has less than 3 GB of memory left.");
-			PagesAround = Config.Bind("Preload", "PagesAround", 1, "Pages around: how many pages before and after the one you are on are loaded ahead (0 - 10).");
+			// OPTIONS > PERFORMANCE: one section per tab, keys named like the rows. Number ranges are in the descriptions (as on the
+			// (?) of the board, Help.cs), not given to BepInEx: mod managers would show sliders, and H3VR players type the values.
+			// The board keeps the limits where it uses the values. Palette and GhostStyle are lists (mod managers show a drop-down).
+			ItemsAtOnce = Config.Bind("Loading", "ItemsAtOnce", 8, "Items at once: how many items of a page load at the same time. More = the page fills faster, but the game may stutter more while it loads. Range: 1 ~ 16.");
+			Preload = Config.Bind("Preload", "Preload", true, "Preload: loads the items of nearby pages in the background, so they open faster the first time. What it loads stays in memory until the game restarts. Starts once the page and the vise have finished loading, and pauses by itself while the PC has less than 1 GB of memory left.");
+			PagesAround = Config.Bind("Preload", "PagesAround", 1, "Pages around: how many pages before and after the one you are on are loaded ahead. Range: 0 ~ 10.");
 			OtherSets = Config.Bind("Preload", "OtherSets", true, "Other sets: the page each other set opens on (where you left it) is loaded ahead too.");
-			AroundThose = Config.Bind("Preload", "AroundOtherSets", 0, "Around other sets: with Other sets, how many pages before and after those pages are loaded ahead too (0 - 10).");
+			AroundThose = Config.Bind("Preload", "AroundOtherSets", 0, "Around other sets: with Other sets, how many pages before and after those pages are loaded ahead too. Range: 0 ~ 10.");
 			KeepPages = Config.Bind("Memory", "KeepPages", true, "Keep pages: pages you leave stay ready (hidden), so going back shows them at once.");
-			PagesKept = Config.Bind("Memory", "HowMany", 3, "How many: how many left pages stay ready (1 - 20); the one left longest ago goes first.");
+			PagesKept = Config.Bind("Memory", "HowMany", 3, "How many: how many left pages stay ready; the one left longest ago goes first. Range: 1 ~ 20.");
 			OnePerSet = Config.Bind("Memory", "LastPageOfEachSet", true, "Last page of each set: with Keep pages, the page you leave when you switch sets (where that set opens next time) also stays ready, not counted in How many.");
 			UseIcons = Config.Bind("Icons", "UseIcons", true, "Use icons: items from Icons from up are shown as their item spawner picture until you press one: trigger loads it, grip loads it into your hand. Once loaded, it stays real until the game is closed.");
-			IconFromMB = Config.Bind("Icons", "IconsFromMB", 150, "Icons from: from how many MB an item is shown as an icon (0 - 5000, steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown.");
+			IconFromMB = Config.Bind("Icons", "IconsFromMB", 150, "Icons from: from how many MB an item is shown as an icon (the board goes in steps of 10; 0 = every item). The whole item counts, attachments too; it is read when the item is shown. Range: 0 ~ 5000.");
 			ModularIcons = Config.Bind("Icons", "ModularAsIcons", false, "Modular as icons: Modular Workshop guns are shown as their item spawner picture until you trigger or grip them, whatever their size. With ModulWorkshop Optimizer their parts load when one appears, which can stop the game for seconds.");
 			StatsPanel = Config.Bind("Debug", "StatsPanel", false, "Stats panel: memory, loading and preload figures in a panel left of the board.");
 			MBOnCards = Config.Bind("Debug", "MBOnCards", false, "MB on cards: top left of each card, how heavy the whole item is and the memory added when it loaded (pages then load one item at a time).");
-			DetailedLog = Config.Bind("Debug", "DetailedLog", false, "Detailed log: writes more to the log (item sizes, a performance line every 30 s, stored parts, ammo, slow frames ...). Turn on when reporting a problem.");
+			DetailedLog = Config.Bind("Debug", "DetailedLog", false, "Detailed log: writes more to the log (item sizes, a performance line every 30 s, stored parts, ammo, slow frames ...), and every 30 s a line about the whole game (frame times, objects, graphics card), even with the board closed. Turn on when reporting a problem.");
 			// Only in this file
-			SpawnDistance = Config.Bind("Spawn", "Distance", 1.25f, "Distance in meters from your head where the board appears.");
-			SpawnHeightOffset = Config.Bind("Spawn", "Height", 0.125f, "Height of the board's center relative to your head, in meters.");
-			PaletteName = Config.Bind("Color", "Palette", "Field", "Color set: Field (navy / coyote / olive drab), Slate (graphite / steel blue), Gunmetal (near monochrome), Midnight (deep navy). Reopen the board to apply.");
-			GhostStyle = Config.Bind("Color", "GhostStyle", "Gray", "Placement ghost: 'Gray' = plain see-through gray, 'Textured' = the item's own look, see-through.");
+			SpawnDistance = Config.Bind("Spawn", "Distance", 1.25f, "Distance in meters from your head where the board appears. Range: 0.3 ~ 4.");
+			SpawnHeightOffset = Config.Bind("Spawn", "Height", 0.125f, "Height of the board's center relative to your head, in meters (- = below). Range: -1.5 ~ 1.5.");
+			PaletteName = Config.Bind("Color", "Palette", "Field", new ConfigDescription("Color set: Field (navy / coyote / olive drab), Slate (graphite / steel blue), Gunmetal (near monochrome), Midnight (deep navy). Reopen the board to apply.", new AcceptableValueList<string>("Field", "Slate", "Gunmetal", "Midnight")));
+			GhostStyle = Config.Bind("Color", "GhostStyle", "Gray", new ConfigDescription("Placement ghost: 'Gray' = plain see-through gray, 'Textured' = the item's own look, see-through.", new AcceptableValueList<string>("Gray", "Textured")));
 			GhostColor = Config.Bind("Color", "GhostColor", new Color(0.78f, 0.80f, 0.84f, 1f), "Color of the gray placement ghost (its alpha is GhostAlpha).");
-			GhostAlpha = Config.Bind("Color", "GhostAlpha", 0.5f, "Opacity of the placement ghost (0.05 - 1.0).");
-			FootprintAlpha = Config.Bind("Color", "FootprintAlpha", 0.03f, "Opacity of the green footprint shown while placing (0 - 1). The red one (cannot place) is a bit stronger.");
+			GhostAlpha = Config.Bind("Color", "GhostAlpha", 0.5f, "Opacity of the placement ghost. Range: 0.05 ~ 1.");
+			FootprintAlpha = Config.Bind("Color", "FootprintAlpha", 0.03f, "Opacity of the green footprint shown while placing. The red one (cannot place) is a bit stronger. Range: 0 ~ 1.");
 			Haptics = Config.Bind("Haptics", "Haptics", true, "Vibrate the controller when pointing at / pressing the board's buttons and grabbing its handles.");
 			OldSettings old = OldSettings.Take(Config);
 
@@ -109,6 +112,7 @@ namespace StashBoard
 			try { if (!string.IsNullOrEmpty(Application.persistentDataPath)) dir = Path.Combine(Application.persistentDataPath, "StashBoard"); }
 			catch (Exception) { }
 			Directory.CreateDirectory(dir);
+			Backups.AtStart(dir); // before anything here may write the files
 			string stashPath = Path.Combine(dir, "stash.json");
 			if (dir != localDir)
 			{
@@ -148,13 +152,15 @@ namespace StashBoard
 			try { MountFix.Apply(h); }
 			catch (Exception ex) { Log.LogError("Harmony patch MountFix failed (attachments may land on the wrong mount; a failed load is not cleaned up): " + ex); }
 
-			WristMenuAPI.Buttons.Add(new WristMenuButton("StashBoard", OnWristButton));
+			try { WristMenuAPI.CustomButtonsSection.Buttons.Add(new WristMenuButton("StashBoard", OnWristButton)); } // what the old WristMenuAPI.Buttons was
+			catch (Exception ex) { Log.LogError("Could not add the StashBoard button to the wrist menu: " + ex); }
 			Log.LogInfo(PluginName + " " + VersionLabel + " loaded.");
 		}
 
 		private void Update()
 		{
 			Board.ProcessPendingOpen();
+			GameWatch.Tick(); // the Game line in the log, every 30 s
 		}
 
 		/// <summary>

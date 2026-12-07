@@ -9,7 +9,7 @@ namespace StashBoard
 	/// small page view, SIDE PAGE. Top to bottom: the set (a drop-down list like the board's), the page (&lt; &gt;), and the page
 	/// itself: a board of its own (a child of this one, without panel, page bar, handles, table or vise), shown small. Its items are
 	/// the real items, made smaller; they are stored, taken and placed as on any board; with a page that is open on another board
-	/// too, see Shared.cs. The AMMO tab's slot is a small board too (_ammoSlot).
+	/// too, see Shared.cs. The AMMO tab's slot is a small board too (AmmoSlotRules, see PageRules.cs).
 	/// </summary>
 	public partial class Board
 	{
@@ -29,8 +29,18 @@ namespace StashBoard
 		private Board _miniBoard;                           // the page itself (null while not shown)
 
 		// ---- on the small view itself
-		private Board _miniParent;                          // the board whose side panel shows this one
-		private bool IsMini { get { return _miniParent != null; } }
+		// A small view shows only its cells and items: no panel, page bar, handles, table or vise, no preload, no top display
+		// of its own (IsMini). Today each is on a board's side panel (_miniParent), which shows its messages, its nameplate
+		// and what it points at, and lends it the bin, TRASH MODE and the lock while a window is open. A small view without a
+		// parent (a bag's inventory, planned for 1.3.3) works without those: every use of the parent goes through Host,
+		// ParentWindowOpen or a check for null. It still needs its own messages and nameplate then.
+		private Board _miniParent;                          // the board whose side panel shows this one; null: none
+		private bool _small;                                // a small view (SetupMini)
+		private bool IsMini { get { return _small; } }
+		/// <summary>The board whose top display and nameplate show this one's: the parent, else itself.</summary>
+		private Board Host { get { return _miniParent ?? this; } }
+		/// <summary>The parent has a window open (options, a question): its small view waits too.</summary>
+		private bool ParentWindowOpen { get { return _miniParent != null && _miniParent._modal != ModalKind.None; } }
 		private string _pubTitle, _pubSub;                  // what the board's top display shows for it
 		private Color _pubTitleColor, _pubSubColor;
 		private int _pubFrame = -10;
@@ -64,13 +74,22 @@ namespace StashBoard
 			ToParent(_miniPageText.gameObject, mr);
 			_miniGridTop = yPage - th / 2f - 0.010f * u;
 
-			// the set and page it showed last time
+			// the set and page it showed last time (on this board when it is rebuilt or opened from a scene save, else on any board)
 			StashData d = Data;
 			BuildDeletedPanel(pr, yTab);
 			BuildAmmoPanel(pr, yTab);
-			bool chosen = d.MiniSet >= 0 && d.MiniSet < d.Groups.Count;
-			_miniGroup = chosen ? d.Groups[d.MiniSet] : Group;
-			int pi = chosen ? d.MiniPage : Group.LastPage + 1; // first time: the page after the one the board opens on
+			int pi;
+			if (_carried != null && _carried.MiniGroup != null && d.Groups.Contains(_carried.MiniGroup))
+			{
+				_miniGroup = _carried.MiniGroup;
+				pi = _carried.MiniPage;
+			}
+			else
+			{
+				bool chosen = d.MiniSet >= 0 && d.MiniSet < d.Groups.Count;
+				_miniGroup = chosen ? d.Groups[d.MiniSet] : Group;
+				pi = chosen ? d.MiniPage : Group.LastPage + 1; // first time: the page after the one the board opens on
+			}
 			if (pi < 0 || pi >= _miniGroup.Pages.Count) pi = 0;
 			_miniPage = _miniGroup.Pages[pi];
 			ApplyMiniView();
@@ -107,7 +126,7 @@ namespace StashBoard
 			SetDeleteAllAsk(false);
 			// a list opened from another tab goes; the small board too (UpdateMini makes the one this tab shows)
 			if (_dropdownOpen && _ddAnchor != null && _ddAnchor != _groupButton && !_ddAnchor.Renderer.gameObject.activeInHierarchy) CloseDropdown();
-			if (_miniBoard != null && _miniView != (_miniBoard._ammoSlot ? ViewAmmo : ViewSide)) CloseMini();
+			if (_miniBoard != null && _miniView != (_miniBoard.IsAmmoSlot ? ViewAmmo : ViewSide)) CloseMini();
 		}
 
 		private void ToggleMiniDropdown()
@@ -177,7 +196,7 @@ namespace StashBoard
 			CheckMiniChoice();
 			bool side = _miniView == ViewSide && _panelOpen && !_closing && _miniRoot.activeInHierarchy;
 			bool ammo = _miniView == ViewAmmo && _panelOpen && !_closing && _ammoRoot.activeInHierarchy;
-			if (_miniBoard != null && (_miniBoard._ammoSlot ? !ammo : !side)) CloseMini();
+			if (_miniBoard != null && (_miniBoard.IsAmmoSlot ? !ammo : !side)) CloseMini();
 			if (ammo && _miniBoard == null) CreateSlot();
 			if (!side) return;
 			if (_miniBoard == null) CreateMini();
@@ -252,11 +271,13 @@ namespace StashBoard
 		/// <summary>Like Setup, for the small board on parent's side panel: only its cells and items. slot: the AMMO tab's slot (AmmoPanel.cs).</summary>
 		private void SetupMini(Board parent, int group, int page, float worldScale, bool slot = false)
 		{
+			_small = true;
 			_miniParent = parent;
-			_ammoSlot = slot;
+			_rules = slot ? AmmoSlotRules : SetPageRules;
 			_groupIndex = Mathf.Clamp(group, 0, Data.Groups.Count - 1);
-			_cols = slot ? 1 : SetCols(Group);
-			_rows = slot ? 1 : SetRows(Group);
+			_layout = _rules.LayoutOf(Group);
+			_cols = _layout.Cols;
+			_rows = _layout.Rows;
 			_cs = SetDefaults.CellMeters;
 			_fit = SetDefaults.FitMargin;
 			_edge = _cs * (1f - _fit);

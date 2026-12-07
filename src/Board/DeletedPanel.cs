@@ -55,7 +55,7 @@ namespace StashBoard
 		{
 			if (e == null || string.IsNullOrEmpty(e.VaultJson) || ItemState.IsSpentRound(e)) return;
 			DeletedItem it = NewDeleted(e.Copy(), by);
-			if (!_ammoSlot)
+			if (_rules.InSet)
 			{
 				it.Set = _groupIndex + 1;
 				it.SetName = Group.Name;
@@ -203,7 +203,7 @@ namespace StashBoard
 					dc.Button.Label.fontStyle = FontStyle.Normal;
 					dc.Button.Label.alignment = TextAlignment.Center;
 					dc.Button.OnGrip = hand => TakeDeletedPressed(dc.Item, hand, pos);
-					dc.IconMesh = new Mesh();
+					dc.IconMesh = Own(new Mesh());
 					dc.Icon = MakeMeshObject("DeletedIcon", dr, pos + new Vector3(0f, 0f, -0.0015f), dc.IconMesh, _delIconMat);
 					dc.IconRenderer = dc.Icon.GetComponent<MeshRenderer>();
 					dc.Count = MakeText("DeletedRounds", pos + new Vector3(size.x * 0.44f, -size.y * 0.44f, -0.003f), 0.0018f * u, TextAnchor.LowerRight);
@@ -625,8 +625,8 @@ namespace StashBoard
 				FVRFireArmRound round = root as FVRFireArmRound;
 				if (round != null && e.Proxies != null && e.Proxies.Count > 0)
 				{
-					// a palmful; more than that stays in the list
-					int palm = Mathf.Min(e.Proxies.Count, Mathf.Max(0, ItemState.StackMax(round) - 1));
+					// a palmful (Smart Ammo Palming: what the other hand's magazine takes); more than that stays in the list
+					int palm = Mathf.Min(e.Proxies.Count, Mathf.Max(0, ItemState.PalmCount(round, hand, ItemState.StackMax(round)) - 1));
 					if (e.Proxies.Count > palm) rest = e.Proxies.GetRange(palm, e.Proxies.Count - palm);
 					ItemState.RestoreProxies(round, e.Proxies.GetRange(0, palm));
 				}

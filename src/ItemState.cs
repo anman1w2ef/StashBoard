@@ -20,7 +20,10 @@ namespace StashBoard
 	///   which comes loaded was used (M72, Stinger): it came back loaded;
 	/// - that a break-action gun is open, and how far (BreakOpen.cs);
 	/// - how a launcher is folded out (LauncherState.cs);
-	/// - the fuel left in a tank or battery (flamethrowers, Stinger, laser pistol): it came back full.
+	/// - the fuel left in a tank or battery (flamethrowers, Stinger, laser pistol): it came back full;
+	/// - the magazine in a grapple gun (its bolts, and that it is in): the gun came back without it.
+	/// Also loads single-use launchers in the data (for the AMMO slot).
+	/// Also how many rounds a handful is (PalmCount): with the game's Smart Ammo Palming on, only what the other hand takes.
 	/// </summary>
 	public static class ItemState
 	{
@@ -446,6 +449,13 @@ namespace StashBoard
 			{
 				List<FVRFireArmChamber> chs = fa.GetChambers();
 				if (chs == null) return null;
+				GrappleGun grapple = fa as GrappleGun;
+				if (grapple != null)
+				{
+					// its magazine is not kept by the game (see PutGrappleMagIn); without one, the chambers do not count
+					if (!grapple.IsMagLoaded) return null;
+					any = true;
+				}
 				bool forgotten = ChambersForgotten(fa), casings = forgotten || ListsCasings(fa);
 				foreach (FVRFireArmChamber c in chs)
 				{
@@ -458,7 +468,92 @@ namespace StashBoard
 			if (!any) return null;
 			PartState ps = new PartState { Path = "", Type = ChambersType, Index = 0 };
 			ps.Values.Add(ChambersKey + string.Join(",", l.ToArray()));
+			if (fa is GrappleGun) ps.Values.Add(GrappleMagKey);
 			return ps;
+		}
+
+		// ---------- single-use launchers ----------
+
+		/// <summary>
+		/// The chambers of a launcher that comes loaded and has no other way to be loaded (M72, and mods: AT4, RPG-26, RPO "Shmel"
+		/// ...): a gun without magazines, clips or belts whose chambers all fill themselves when it appears. Null for anything else.
+		/// The AMMO slot loads them (AmmoPanel.LoadLauncher).
+		/// </summary>
+		internal static List<FVRFireArmChamber> SingleUseChambers(FVRPhysicalObject o)
+		{
+			FVRFireArm fa = o as FVRFireArm;
+			if (fa == null || fa is GrappleGun || fa is StingerLauncher || fa.UsesMagazines || fa.UsesClips || fa.UsesBeltBoxes || fa.UsesBelts) return null;
+			List<FVRFireArmChamber> chs = fa.GetChambers();
+			if (chs == null || chs.Count == 0) return null;
+			foreach (FVRFireArmChamber c in chs) if (c == null || !ComesLoaded(c)) return null;
+			return chs;
+		}
+
+		/// <summary>
+		/// The stored chambers of such a launcher with rounds of these classes in its empty or fired chambers, in order. Loaded
+		/// from this data, it comes back loaded (RestoreChambers), and as new: its scripts' "fired" is off again, and its moving
+		/// parts are as they come from the spawner (a pulled pin is in again). Until 1.3.2-a19 they were kept: an RPG-26 lost its
+		/// pin again as it appeared (its script pulls it when the pin's part is out). How it is folded out (LauncherState: an M72's
+		/// tube, cap and safety) stays as it was (the author's request, 2026-12-07).
+		/// </summary>
+		internal static void LoadAsNewInData(List<PartState> parts, List<FVRFireArmChamber> chs, List<FireArmRoundClass> add)
+		{
+			parts.RemoveAll(ps => ps == null || !string.IsNullOrEmpty(ps.Path) || (ps.Type != ChambersType && ps.Type != LauncherState.PartType));
+			List<string> l = new List<string>();
+			int next = 0;
+			foreach (FVRFireArmChamber c in chs)
+			{
+				FVRFireArmRound r = c != null && c.IsFull && !c.IsSpent ? c.GetRound() : null;
+				if (r != null) l.Add(ChamberMark(false, r.RoundClass));
+				else if (next < add.Count) l.Add(ChamberMark(false, add[next++]));
+				else l.Add("-");
+			}
+			string val = ChambersKey + string.Join(",", l.ToArray());
+			foreach (PartState ps in parts)
+			{
+				if (ps == null || ps.Type != ChambersType || !string.IsNullOrEmpty(ps.Path)) continue;
+				ps.Values.RemoveAll(s => s != null && s.StartsWith(ChambersKey, StringComparison.Ordinal));
+				ps.Values.Add(val);
+				return;
+			}
+			PartState np = new PartState { Path = "", Type = ChambersType, Index = 0 };
+			np.Values.Add(val);
+			parts.Add(np);
+		}
+
+		// ---------- grapple gun ----------
+
+		private const string GrappleMagKey = "b:Mag=1";
+		private static readonly FieldInfo GrappleCurChamber = typeof(GrappleGun).GetField("m_curChamber", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+
+		/// <summary>
+		/// The grapple gun's magazine is a speedloader: put in, its bolts go into the gun's chambers and it is gone, and the gun
+		/// only shows a copy of it (ProxyMag, IsMagLoaded). The game's Vault format keeps neither the bolts nor IsMagLoaded, so the
+		/// magazine was lost. Put back as the gun's LoadCylinder does: the magazine first, then the bolts (RestoreChambers). The
+		/// chambers are under the copy of the magazine: until it is shown they are not set up, and filling them fails (until
+		/// 1.3.2-a21 they were filled first: "Could not restore @Chambers", and the magazine was lost still). False: no magazine
+		/// was stored, so its bolts are not in the gun.
+		/// </summary>
+		private static bool PutGrappleMagIn(GrappleGun g, List<string> values)
+		{
+			if (!values.Contains(GrappleMagKey)) return false;
+			if (g.IsMagLoaded) return true;
+			g.IsMagLoaded = true;
+			if (g.ProxyMag != null) g.ProxyMag.SetActive(true);
+			return true;
+		}
+
+		/// <summary>The next bolt to fire: the first one that is in and not fired (LoadCylinder starts at 0, each shot moves on).</summary>
+		private static void GrappleNextBolt(GrappleGun g)
+		{
+			int cur = 0;
+			if (g.Chambers != null)
+				for (int i = 0; i < g.Chambers.Length; i++)
+				{
+					FVRFireArmChamber c = g.Chambers[i];
+					if (c != null && c.IsFull && !c.IsSpent) { cur = i; break; }
+				}
+			if (GrappleCurChamber != null) GrappleCurChamber.SetValue(g, cur);
 		}
 
 		private static void RestoreChambers(FVRFireArm fa, List<string> values)
@@ -475,6 +570,8 @@ namespace StashBoard
 			}
 			List<FVRFireArmChamber> chs = fa.GetChambers();
 			if (chs == null || st == null || st.Length != chs.Count) return; // another number of chambers than stored: left as loaded
+			GrappleGun grapple = fa as GrappleGun;
+			if (grapple != null && !PutGrappleMagIn(grapple, values)) return;
 			for (int i = 0; i < st.Length; i++)
 			{
 				FVRFireArmChamber c = chs[i];
@@ -497,6 +594,7 @@ namespace StashBoard
 				if (spent) c.Fire(); // only marks it fired and shows the casing
 			}
 			LauncherState.MarkUsed(fa, chs);
+			if (grapple != null) GrappleNextBolt(grapple);
 			CarlGustaf carl = fa as CarlGustaf;
 			if (carl != null) LauncherState.ShellIn(carl); // else it counts as half in, and the tail cannot be opened
 		}
@@ -755,30 +853,8 @@ namespace StashBoard
 		public static int RestoreProxies(FVRPhysicalObject o, List<string> proxies)
 		{
 			FVRFireArmRound r = o as FVRFireArmRound;
-			if (r == null || proxies == null || proxies.Count == 0) return 0;
-			if (r.ProxyRounds != null && r.ProxyRounds.Count > 0) return 0; // already has them
-			int added = 0;
-			foreach (string s in proxies)
-			{
-				int bar = s.LastIndexOf('|');
-				if (bar <= 0) continue;
-				FVRObject fo;
-				if (!IM.OD.TryGetValue(s.Substring(0, bar), out fo) || fo == null) continue;
-				int cls;
-				if (!int.TryParse(s.Substring(bar + 1), NumberStyles.Integer, Inv, out cls)) continue;
-				try
-				{
-					r.AddProxy((FireArmRoundClass)cls, fo);
-					added++;
-				}
-				catch (Exception ex)
-				{
-					StashBoardPlugin.Log.LogWarning("Could not add a round to the stack: " + ex.Message);
-					break;
-				}
-			}
-			if (added > 0) r.UpdateProxyDisplay();
-			return added;
+			if (r == null || (r.ProxyRounds != null && r.ProxyRounds.Count > 0)) return 0; // already has them
+			return AddProxies(r, proxies);
 		}
 
 		/// <summary>
@@ -881,6 +957,57 @@ namespace StashBoard
 		public static int StackMax(FVRFireArmRound r)
 		{
 			return r == null ? 0 : CanPalm(r) ? r.MaxPalmedAmount + 1 : 1;
+		}
+
+		/// <summary>
+		/// How many of max rounds go into the hand. With the game's Smart Ammo Palming on (its options; on unless turned off):
+		/// what the other hand holds still takes, as the game counts it when it takes rounds from a quickbelt slot
+		/// (FVRFireArmRound.GetNumRoundsPulled): a magazine, clip or speedloader of these rounds, or a gun of these rounds (its
+		/// magazine if rounds drop into it, and its empty chambers). max when that hand is empty, holds something else or
+		/// something full, and when the option is off (1.3.2; before, always max).
+		/// </summary>
+		public static int PalmCount(FVRFireArmRound r, FVRViveHand hand, int max)
+		{
+			if (max <= 1 || r == null || hand == null || hand.OtherHand == null) return max;
+			try
+			{
+				GameOptions go = GM.Options;
+				if (go == null || go.ControlOptions == null || go.ControlOptions.SmartAmmoPalming != ControlOptions.SmartAmmoPalmingMode.Enabled) return max;
+				int room = RoomFor(r.RoundType, hand.OtherHand.CurrentInteractable);
+				return room > 0 ? Mathf.Min(room, max) : max;
+			}
+			catch (Exception) { return max; }
+		}
+
+		/// <summary>Rounds of this type the held thing still takes; 0 if none, or if it is not something rounds go into.</summary>
+		private static int RoomFor(FireArmRoundType type, FVRInteractiveObject held)
+		{
+			FVRFireArm gun = held as FVRFireArm;
+			if (gun != null)
+			{
+				if (gun.RoundType != type) return 0;
+				int n = 0;
+				FVRFireArmMagazine gm = gun.Magazine;
+				if (gm != null && gm.IsDropInLoadable) n = gm.m_capacity - gm.m_numRounds;
+				List<FVRFireArmChamber> chambers = gun.GetChambers();
+				if (chambers != null)
+					foreach (FVRFireArmChamber c in chambers)
+						if (c != null && c.IsManuallyChamberable && (!c.IsFull || c.IsSpent)) n++;
+				return n;
+			}
+			FVRFireArmMagazine mag = held as FVRFireArmMagazine;
+			if (mag != null) return mag.RoundType == type ? mag.m_capacity - mag.m_numRounds : 0;
+			Speedloader sl = held as Speedloader;
+			if (sl != null)
+			{
+				if (sl.Chambers == null || sl.Chambers.Count == 0 || sl.Chambers[0] == null || sl.Chambers[0].Type != type) return 0;
+				int n = 0;
+				foreach (SpeedloaderChamber c in sl.Chambers) if (c != null && !c.IsLoaded) n++;
+				return n;
+			}
+			FVRFireArmClip clip = held as FVRFireArmClip;
+			if (clip != null) return clip.RoundType == type ? clip.m_capacity - clip.m_numRounds : 0;
+			return 0;
 		}
 
 		/// <summary>Take the last round off a stack (not the round itself). Returns its class / item, or false if it has no others.</summary>

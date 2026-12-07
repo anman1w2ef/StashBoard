@@ -330,6 +330,7 @@ namespace StashBoard
 			if (sl != null) return sl.Chambers != null && sl.Chambers.Count > 0 ? null : NotForSlot();
 			FVRFireArmClip clip = o as FVRFireArmClip;
 			if (clip != null) return clip.IsInfinite ? InfiniteNotForSlot() : clip.m_capacity > 0 ? null : NotForSlot();
+			if (ItemState.SingleUseChambers(o) != null) return null; // a single-use launcher: loaded again here (LoadLauncher)
 			FVRFireArmMagazine mag = o as FVRFireArmMagazine;
 			if (mag == null || mag is CartridgeBox || mag.IsIntegrated || mag.FireArm != null || mag.AttachableFireArm != null) return NotForSlot();
 			return mag.IsInfinite ? InfiniteNotForSlot() : CapacityOf(mag) > 0 ? null : NotForSlot();
@@ -337,7 +338,7 @@ namespace StashBoard
 
 		private static string NotForSlot()
 		{
-			return L("Only magazines, clips, speedloaders and belt boxes", "入れられるのは、マガジン・クリップ・スピードローダー・ベルトボックスです");
+			return L("Only magazines, clips, speedloaders, belt boxes and single-use launchers", "入れられるのは、マガジン・クリップ・スピードローダー・ベルトボックス・使い捨てランチャーです");
 		}
 
 		private static string InfiniteNotForSlot()
@@ -367,6 +368,15 @@ namespace StashBoard
 				capacity = clip.m_capacity;
 				return true;
 			}
+			List<FVRFireArmChamber> chs = ItemState.SingleUseChambers(o);
+			if (chs != null)
+			{
+				// a single-use launcher: its chambers (a fired round counts as none)
+				type = chs[0].RoundType;
+				capacity = chs.Count;
+				foreach (FVRFireArmChamber c in chs) if (c.IsFull && !c.IsSpent) loaded++;
+				return true;
+			}
 			Speedloader sl = o as Speedloader;
 			if (sl == null || sl.Chambers == null || sl.Chambers.Count == 0 || sl.Chambers[0] == null) return false;
 			type = sl.Chambers[0].Type;
@@ -381,6 +391,7 @@ namespace StashBoard
 			FireArmRoundType t;
 			int before, after, cap;
 			if (!MagState(o, out t, out before, out cap) || before >= cap) return false;
+			if (ItemState.SingleUseChambers(o) != null) return false; // loaded in its data instead (LoadLauncher)
 			try
 			{
 				FVRFireArmMagazine mag = o as FVRFireArmMagazine;

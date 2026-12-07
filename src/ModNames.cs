@@ -95,7 +95,7 @@ namespace StashBoard
 			int colon = p.IndexOf(" : ", StringComparison.Ordinal);
 			if (colon >= 0) p = p.Substring(0, colon);
 			p = p.TrimEnd('\\');
-			string dir = p.EndsWith("\\") ? p : Path.GetDirectoryName(p);
+			string dir = Path.GetDirectoryName(p);
 			return string.IsNullOrEmpty(dir) ? null : Path.GetFileName(dir.TrimEnd('\\'));
 		}
 

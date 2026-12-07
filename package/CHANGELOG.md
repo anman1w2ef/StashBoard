@@ -2,6 +2,41 @@
 
 Newest first. Dates are the Thunderstore upload dates (JST).
 
+## 1.3.2 - 2026-12-07
+
+### Added
+
+- **Backups:** each time the game starts, StashBoard copies its files (`stash.json`, `deleted.json`, `ammo.json`, `sizes.json`) into `backups\<date_time>\` in its folder, if they changed since the last copy. The 5 newest copies and the newest of each of the last 7 days are kept; older ones are deleted.
+- **Detailed log:** every 30 s, also a line about the whole game, even with no board open: frame times, how many garbage collections ran (and in how many of the slow frames), how many objects the game updates each frame, and the graphics card (memory used by the game and by all programs, how busy its 3D engine is). It helps tell whether StashBoard has a part in a slowdown.
+- **Used single-use launchers can be loaded again:** M72, and mod launchers such as AT4, RPG-26 and RPO "Shmel", now go into the AMMO tab's slot. Choose a rocket from the set and press **FULL** or **+1**: the launcher comes back as new, loaded. Its moving parts are as from the spawner (an RPG-26 has its pin in again); an M72 stays folded out if it was. Before, a used one could only be kept or thrown away.
+- **Older versions in other profiles:** the files now say which StashBoard saved them. When a profile with an older version opens files saved by a newer one, it keeps a copy first (in `backups`, in a folder ending with `_from-<version>`), and warns you on the board and in the log. This works between 1.3.2 and later versions; older versions cannot do it.
+
+### Changed
+
+- **Leaderboards:** once you open a board in a scene, no scores are sent to the Steam leaderboards until you load another scene. In Take and Hold, the board says so when you open it. The board still opens everywhere.
+- **Settings:** the (?) of each number setting now shows its range under its default, and the descriptions in the settings file give it too. In a mod manager, the values are still typed in (no sliders). Palette and GhostStyle have a list of choices, so a mod manager can show them as a drop-down list.
+- **Preload:** now starts once the page and the vise have finished loading, and pauses when the PC has less than 1 GB of memory left (RAM + page file). Before, it started as soon as the page was in (the game could freeze for a moment while everything loaded), and paused below 3 GB.
+- **Taking rounds:** with the game's Smart Ammo Palming on, a handful from the AMMO tab, a cell or DELETED is now only what the magazine, clip, speedloader or gun in your other hand still takes, as when you take rounds from a quickbelt slot. The rest stays where it was. With nothing (or something full) in the other hand, you still get as many as you can hold. Before, you always got as many as you can hold.
+- **Loading is easy to see:** an item that is still loading now has a turning ring on its card (also on the side page and in the AMMO slot). Point at it to see for how many seconds it has been loading. Before, its card looked like an icon or an item that is not shown.
+- **Setting range:** Length (SET OPTIONS > TABLE) now goes up to 20 m (before: 6 m).
+- **Name window:** its notes (mod missing, icon, on another board, DELETE) now follow LANGUAGE, like the list of missing mods under them.
+- **Used launchers on a board:** mods that remove a used launcher after a while (AT4, RPO "Shmel" ...) no longer do it while it is on a board or in the AMMO slot, so it can be loaded there. Taken off the board, it is removed after a while again. Before, a used AT4 disappeared from the board after a while.
+- **README:** a new section lists what does not come back exactly as stored yet. The introduction now says more exactly what is loaded: only the page you are looking at is in the scene, and pages around it may be loaded into memory ahead.
+
+### Fixed
+
+- **Several boards open, a setting changed on one of them:** Stats panel, MB on cards, Icons from, Keep pages, How many, Last page of each set and the presets now take effect on every open board. Before, the other boards kept the old look (for example, their stats panel stayed) until they were opened again.
+- **Scene saves with several boards:** each board now comes back with its side panel as it was (open or folded away, its tab, the SIDE PAGE's set and page), and the vise comes back on the board that had it. Before, every board took the side panel last used on any board, its tab was OFF, and the vise went to the first board. Scene saves made with an earlier version open as before.
+- **Changing the set on one of several boards:** its side panel stays as it was on that board. Before, it took the one last used on any board.
+- **Deleting a set with several boards open:** if another board added, moved or deleted sets while DELETE SET was asking, pressing DELETE could delete a different set. It now deletes the set it asked about (or says why it cannot). Also, when the set a board showed was deleted, the other open boards could lose track of which set they show.
+- **Deleting a page with its items while another board deletes pages:** if another board deleted pages of the same set while DELETE (TRASH MODE) was asking, pressing DELETE could delete another page with its items (they went to DELETED), or leave the set with no page at all, so the board stopped working. It now deletes the page it asked about, keeps the page if it has become the set's only one, and tells you if that page was deleted meanwhile.
+- **OPTIONS window with several boards open:** if another board moved, deleted or renamed sets while the OPTIONS window was open, its buttons (APPLY, the TABLE and AMMO settings, RENAME, DELETE, the arrows of MANAGE SETS) could act on another set than the one it showed, or do nothing. The window now keeps to its sets and shows the change at once; so does an open set list.
+- **Grapple gun:** stored with its magazine in, it came back without it, and the magazine was lost. It now comes back with its magazine and its bolts as they were.
+- **Grenades with the pin pulled:** let go of on a board, such a grenade went off there, and the board then loaded a new one from its data. Armed explosives (pin pulled, lever let go or fuse lit, a lit stick grenade, armed C4) are now stored as new ones with the pin back in, and the one you let go of is replaced by a new one on the board.
+- **Rockets put back by themselves (UNLOAD TABLE, the AMMO tab):** a round longer than one cell now also goes in standing up, where it does not fit lying down but fits that way. Before, it went in only lying down, so it went to a later page, or did not go in, even with room for it standing up.
+- **Pieces that came off an item:** a piece that came off but still belongs to the item in the game (a pin pulled out of a grenade, and the like) no longer counts toward its size. An XM84 flashbang with both pins pulled took 2x4 cells, and a fired RPO "Shmel" was measured up to 3 m long, so the board showed no place for it.
+- **Memory:** what the boards draw with (meshes and materials) is now freed when it is no longer used. Before, a little of it stayed in memory until the scene changed each time a board was opened, rebuilt or switched its side panel tab, each click in the OPTIONS window and each time the table was rebuilt.
+
 ## 1.3.1 - 2026-12-04
 
 ### Fixed
