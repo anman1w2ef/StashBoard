@@ -11,7 +11,7 @@ namespace StashBoard
 {
 	/// <summary>
 	/// Page sets: the set list (a drop-down list under the board's selector and in windows), choosing, adding, moving, renaming
-	/// and deleting sets (OPTIONS > SET OPTIONS > PAGE SETS).
+	/// and deleting sets (OPTIONS > SETS).
 	/// </summary>
 	public partial class Board
 	{
@@ -56,15 +56,22 @@ namespace StashBoard
 
 		/// <summary>
 		/// List of page sets (or of something else: OpenListFor) under the selector: 7 at a time. With more, a column on the right: up / down triangles change the page,
-		/// the bar between shows where you are, and "1 - 7 of 9" under the list.
+		/// the bar between shows where you are, and "1 - 7 / 9" under the list.
 		/// </summary>
 		private void OpenDropdown()
+		{
+			_labelUi = AmmoU;
+			try { OpenDropdownNow(); }
+			finally { _labelUi = 0f; }
+		}
+
+		private void OpenDropdownNow()
 		{
 			CloseDropdown();
 			_dropdownOpen = true;
 			_dropdownRoot = new GameObject("PageSetList");
 			_dropdownRoot.transform.SetParent(transform, false);
-			float u = _ui;
+			float u = AmmoU;
 			int n = _ddNames != null ? _ddNames.Count : Data.Groups.Count;
 			int pages = Mathf.Max(1, (n + SetRowsVisible - 1) / SetRowsVisible);
 			_ddPage = Mathf.Clamp(_ddPage, 0, pages - 1);
@@ -95,6 +102,7 @@ namespace StashBoard
 				float ry = y - k * (rh + gap);
 				BoardButton b = AddButton(_ddNames != null ? _ddNames[i] : Data.Groups[i].Name, new Vector3(nameX, ry, -0.03f), new Vector2(nameW, rh), () => pick(gi), 1, _dropdownRoot.transform);
 				b.Lit = i == (anchor == _groupButton ? _groupIndex : _ddSelected);
+				b.BarLeft = true;
 				// the name on the left, how much the set holds on the right
 				string note;
 				if (_ddNames != null) note = _ddNotes[i];
@@ -114,7 +122,7 @@ namespace StashBoard
 				TextMesh cnt = MakeText("SetCount", new Vector3(nameX + nameW / 2f - 0.014f * u, ry, -0.032f), 0.0021f * u, TextAnchor.MiddleRight);
 				cnt.text = note;
 				cnt.GetComponent<MeshRenderer>().sharedMaterial = _dlgTextMat; // drawn on top, like the list's names
-				cnt.color = new Color(_pal.Muted.r, _pal.Muted.g, _pal.Muted.b, 0.9f);
+				cnt.color = WinQuiet;
 				ToParent(cnt.gameObject, _dropdownRoot.transform);
 			}
 			if (paged) BuildDropdownPager(top, rows, rh, gap, footH, sc, colX, nameX, nameW, first, n, pages);
@@ -143,9 +151,10 @@ namespace StashBoard
 				if (c.x + hw < x0 || c.x - hw > x1 || c.y + hh < y0 || c.y - hh > y1) continue;
 				front = Mathf.Min(front, d.FrontZ);
 			}
-			Board m = _miniBoard;
-			if (m != null && !m._closing)
+			for (int k = 0; k < MiniKids; k++)
 			{
+				Board m = MiniKid(k);
+				if (m == null) continue;
 				foreach (Displayed d in m._displayed.Values)
 				{
 					if (d == null || d.Obj == null || d.Entry == null) continue;
@@ -160,10 +169,10 @@ namespace StashBoard
 			return front;
 		}
 
-		/// <summary>The page column of a long set list: up, bar, down, and "1 - 7 of 9" under the list.</summary>
+		/// <summary>The page column of a long set list: up, bar, down, and "1 - 7 / 9" under the list.</summary>
 		private void BuildDropdownPager(float top, int rows, float rh, float gap, float footH, float sc, float colX, float nameX, float nameW, int first, int n, int pages)
 		{
-			float u = _ui;
+			float u = AmmoU;
 			// page column: up, bar, down
 			EnsureListArrows();
 			float upY = top - rh / 2f;
@@ -180,12 +189,12 @@ namespace StashBoard
 				float t0 = upY - rh / 2f - gap * 1.5f, t1 = downY + rh / 2f + gap * 1.5f;
 				MakeMeshObject("PageBar", _dropdownRoot.transform, new Vector3(colX, 0f, -0.032f), OwnList(PageBarMesh(t0, t1, _ddPage, pages, n)), _matDlgIcon);
 			}
-			// "1 - 7 of 9" under the list
+			// "1 - 7 / 9" under the list
 			float footY = top - rows * rh - (rows - 1) * gap - footH / 2f;
 			TextMesh ft = MakeText("ListCount", new Vector3(nameX + nameW / 2f, footY, -0.032f), 0.0022f * u, TextAnchor.MiddleRight);
 			ft.GetComponent<MeshRenderer>().sharedMaterial = _dlgTextMat;
-			ft.text = (first + 1) + " - " + Mathf.Min(n, first + SetRowsVisible) + " of " + n;
-			ft.color = _pal.Muted;
+			ft.text = (first + 1) + " - " + Mathf.Min(n, first + SetRowsVisible) + " / " + n;
+			ft.color = WinQuiet;
 			ToParent(ft.gameObject, _dropdownRoot.transform);
 		}
 
@@ -207,7 +216,7 @@ namespace StashBoard
 			{
 				// This set has its own grid / board size: rebuild the board for it
 				HidePage();
-				_sizeSel = i;
+				_setSel = i;
 				Data.CurrentGroup = i;
 				SaveSoon();
 				Rebuild(false, i, ng.LastPage);
@@ -215,7 +224,7 @@ namespace StashBoard
 			}
 			HidePage(true);
 			_groupIndex = i;
-			_sizeSel = i;
+			_setSel = i;
 			Data.CurrentGroup = i;
 			LoadTableSettings();
 			BuildTable(); // this set's table
@@ -225,55 +234,34 @@ namespace StashBoard
 			Flash(Group.Name);
 		}
 
-		/// <summary>New empty page set (from OPTIONS, page sets tab).</summary>
+		/// <summary>New empty page set, right after the one chosen in OPTIONS (the user, a99; before, at the end); returns its place.</summary>
 		private int AddGroup()
 		{
 			int n = Data.Groups.Count + 1;
 			while (Data.Groups.Exists(g => g.Name == "Set" + n)) n++;
 			StashGroup ng = StashGroup.New("Set" + n);
 			ng.Pages.Add(new StashPage());
-			Data.Groups.Add(ng);
+			List<StashGroup> before = new List<StashGroup>(Data.Groups);
+			StashGroup shown = Group;
+			int at = Mathf.Clamp(_setSel + 1, 0, Data.Groups.Count);
+			Data.Groups.Insert(at, ng);
+			KeepMiniSet(before);
+			_groupIndex = Data.Groups.IndexOf(shown);
+			Data.CurrentGroup = _groupIndex;
 			SaveSoon();
-			return Data.Groups.Count - 1;
+			FixOthers(before);
+			return at;
 		}
 
 		// ---------- set lists in windows ----------
 
-		/// <summary>[ V | Set1 ] in the window: opens / closes the set list below it.</summary>
-		private void DialogSetSelector(float x0, float x1, float y)
-		{
-			float u = _ui;
-			float H = OptBtnH * u;
-			BoardButton b = DialogButton(Data.Groups[_sizeSel].Name, new Vector3((x0 + x1) / 2f, y, -0.003f), new Vector2(x1 - x0, H), () =>
-			{
-				_optDdOpen = !_optDdOpen;
-				if (_optDdOpen) _optDdPage = _sizeSel / SetRowsVisible;
-				ShowOptions(_optTab);
-			}, false);
-			b.Lit = _optDdOpen;
-			b.Label.anchor = TextAnchor.MiddleLeft;
-			b.Label.transform.localPosition = new Vector3(x0 + 0.075f * u, y, b.Label.transform.localPosition.z);
-			if (_sizeSel == _groupIndex) b.Label.color = ShownSetColor;
-			MakeMeshObject("SelV", _modalRoot.transform, new Vector3(x0 + 0.032f * u, y, -0.0045f), OwnWindow(ArrowMesh(0.024f * u, 0.016f * u, _optDdOpen ? 0 : 2, new Color(0.92f, 0.93f, 0.90f, 1f))), _matDlgIcon);
-			List<Vector3> v = new List<Vector3>();
-			List<Color> c = new List<Color>();
-			List<int> t = new List<int>();
-			Color sc = new Color(0.92f, 0.93f, 0.90f, 0.55f);
-			AddQuad(v, c, t, -0.0015f * u, -H * 0.31f, 0.0015f * u, H * 0.31f, sc, sc, sc, sc);
-			Mesh m = OwnWindow(new Mesh());
-			ApplyMesh(m, v, c, t);
-			MakeMeshObject("SelSep", _modalRoot.transform, new Vector3(x0 + 0.058f * u, y, -0.0045f), m, _matDlgIcon);
-		}
-
-		/// <summary>Panel behind a set list (with an accent line on top).</summary>
 		private Mesh ListBackMesh(float bw, float listH)
 		{
-			float u = _ui;
+			float u = AmmoU;
 			List<Vector3> v = new List<Vector3>();
 			List<Color> c = new List<Color>();
 			List<int> t = new List<int>();
-			AddRoundRect(v, c, t, Vector2.zero, bw, listH, 0.01f * u, new Color(0.05f, 0.055f, 0.06f, 0.96f), new Color(0.03f, 0.03f, 0.035f, 0.96f), true, 0.0022f * u, Color.Lerp(_pal.Muted, Color.black, 0.3f));
-			AddQuad(v, c, t, -bw / 2f + 0.003f * u, listH / 2f - 0.0055f * u, bw / 2f - 0.003f * u, listH / 2f - 0.0025f * u, _pal.Accent, _pal.Accent, _pal.Accent, _pal.Accent);
+			AddRoundRect(v, c, t, Vector2.zero, bw, listH, 0.01f * u, WinBody, WinBody, true, 0.003f * u, WinRim);
 			Mesh m = new Mesh();
 			ApplyMesh(m, v, c, t);
 			return m;
@@ -282,7 +270,7 @@ namespace StashBoard
 		private void EnsureListArrows()
 		{
 			if (_ddUp != null) return;
-			float ts = 0.024f * _ui;
+			float ts = 0.024f * AmmoU;
 			Color on = new Color(0.94f, 0.95f, 0.92f, 1f), off = new Color(0.40f, 0.42f, 0.40f, 1f);
 			_ddUp = Own(ArrowMesh(ts * 1.2f, ts, 0, on));
 			_ddDown = Own(ArrowMesh(ts * 1.2f, ts, 2, on));
@@ -291,17 +279,17 @@ namespace StashBoard
 		}
 
 		/// <summary>Bar of a paged list: the track, and the part for the shown page.</summary>
-		private Mesh PageBarMesh(float t0, float t1, int page, int pages, int n)
+		private Mesh PageBarMesh(float t0, float t1, int page, int pages, int n, int perPage = SetRowsVisible)
 		{
-			float u = _ui;
+			float u = AmmoU;
 			float trackH = Mathf.Max(0.01f * u, t0 - t1);
-			float thumbH = Mathf.Max(0.02f * u, trackH * SetRowsVisible / (float)Mathf.Max(1, n));
+			float thumbH = Mathf.Max(0.02f * u, trackH * perPage / (float)Mathf.Max(1, n));
 			float thumbTop = t0 - (pages > 1 ? (trackH - thumbH) * page / (pages - 1) : 0f);
 			List<Vector3> v = new List<Vector3>();
 			List<Color> c = new List<Color>();
 			List<int> t = new List<int>();
-			Color track = new Color(1f, 1f, 1f, 0.18f), thumb = _pal.Accent;
-			float tw = 0.004f * u, hw = 0.012f * u;
+			Color track = new Color(0f, 0f, 0f, 0.5f), thumb = Seen(_pal.Accent);
+			float tw = 0.003f * u, hw = 0.008f * u;
 			AddQuad(v, c, t, -tw / 2f, t1, tw / 2f, t0, track, track, track, track);
 			AddQuad(v, c, t, -hw / 2f, thumbTop - thumbH, hw / 2f, thumbTop, thumb, thumb, thumb, thumb);
 			Mesh m = new Mesh();
@@ -310,25 +298,25 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// List of the page sets in the window (same as the board's set list): 7 at a time; with more, up / down triangles,
-		/// the page bar between them and "1 - 7 of 9" under the list. cx / top / W in window units (W = inside width).
+		/// List of the page sets in the window (same as the board's set list): perPage at a time; with more, up / down triangles,
+		/// the page bar between them and "1 - 7 / 9" under the list. cx / top / W in window units (W = inside width).
 		/// </summary>
-		private void DialogSetList(float cx, float top, float W, int sel, int shown, int page, Action<int> pick, Action<int> setPage)
+		private void DialogSetList(float cx, float top, float W, int sel, int shown, int page, int perPage, Action<int> pick, Action<int> setPage)
 		{
 			float u = _ui;
 			int n = Data.Groups.Count;
-			int pages = Mathf.Max(1, (n + SetRowsVisible - 1) / SetRowsVisible);
+			int pages = Mathf.Max(1, (n + perPage - 1) / perPage);
 			page = Mathf.Clamp(page, 0, pages - 1);
-			bool paged = n > SetRowsVisible;
-			int rows = paged ? SetRowsVisible : n;
-			float rh = 0.055f * u, gap = 0.006f * u, pad = 0.008f * u, sc = 0.055f * u, footH = paged ? 0.036f * u : 0f;
+			bool paged = n > perPage;
+			int rows = paged ? perPage : n;
+			float rh = ListRowH * u, gap = ListRowGap * u, pad = ListPad * u, sc = 0.045f * u, footH = paged ? ListFootH * u : 0f;
 			float nameW = paged ? W - sc - gap * 2f : W;
 			float nameX = cx - W / 2f + nameW / 2f;
 			float colX = cx + W / 2f - sc / 2f;
 			float listH = rows * rh + (rows - 1) * gap + footH + pad * 2f;
 			MakeMeshObject("ListBack", _modalRoot.transform, new Vector3(cx, top - listH / 2f, -0.0015f), OwnWindow(ListBackMesh(W + pad * 2f, listH)), _matDlgInset);
 			float rTop = top - pad;
-			int first = page * SetRowsVisible;
+			int first = page * perPage;
 			for (int k = 0; k < rows; k++)
 			{
 				int i = first + k;
@@ -336,7 +324,12 @@ namespace StashBoard
 				int gi = i;
 				BoardButton b = DialogButton(Data.Groups[i].Name, new Vector3(nameX, rTop - rh / 2f - k * (rh + gap), -0.003f), new Vector2(nameW, rh), () => pick(gi), false);
 				b.Lit = i == sel;
-				if (i == shown) b.Label.color = ShownSetColor; // the set shown on the board
+				b.BarLeft = true;
+				// names at the left, as in the board's list
+				b.Label.anchor = TextAnchor.MiddleLeft;
+				b.Label.transform.localPosition = new Vector3(nameX - nameW / 2f + 0.018f * u, rTop - rh / 2f - k * (rh + gap), b.Label.transform.localPosition.z);
+				FitTextSize(b.Label, (nameW - 0.032f * u) * _modalScale);
+				if (i == shown) MarkShownSet(b);
 			}
 			if (!paged) return;
 			EnsureListArrows();
@@ -351,50 +344,71 @@ namespace StashBoard
 			AttachIcon(bd, canDown ? _ddDown : _ddDownDim);
 			if (!canDown) bd.HoverMat = bd.Normal;
 			float t0 = upY - rh / 2f - gap * 1.5f, t1 = downY + rh / 2f + gap * 1.5f;
-			MakeMeshObject("PageBar", _modalRoot.transform, new Vector3(colX, 0f, -0.0035f), OwnWindow(PageBarMesh(t0, t1, page, pages, n)), _matDlgIcon);
+			MakeMeshObject("PageBar", _modalRoot.transform, new Vector3(colX, 0f, -0.0035f), OwnWindow(PageBarMesh(t0, t1, page, pages, n, perPage)), _matDlgIcon);
 			TextMesh ft = DialogText("ListCount", new Vector3(nameX + nameW / 2f, rTop - rows * rh - (rows - 1) * gap - footH / 2f, -0.0025f), 0.0024f * u, TextAnchor.MiddleRight);
-			ft.text = (first + 1) + " - " + Mathf.Min(n, first + SetRowsVisible) + " of " + n;
-			ft.color = _pal.Muted;
+			ft.text = (first + 1) + " - " + Mathf.Min(n, first + perPage) + " / " + n;
+			ft.color = WinQuiet;
 		}
 
-		// ---------- OPTIONS: page sets tab ----------
+		// ---------- OPTIONS > SETS ----------
 
-		private void BuildSetsTab(float w, float top)
+		/// <summary>SETS: the sets at the left (green: the one on the board) with what can be done with them, all settings of the chosen one at the right.</summary>
+		private void BuildSetsPage(float top)
 		{
 			float u = _ui;
 			int n = Data.Groups.Count;
 			_setSel = Mathf.Clamp(_setSel, 0, n - 1);
-			int pages = (n + SetRowsVisible - 1) / SetRowsVisible;
-			_setPage = Mathf.Clamp(_setPage, 0, Mathf.Max(0, pages - 1));
-			// List (left), like the board's set list: 7 per page; green = shown on the board
-			float listL = -w / 2f + 0.03f * u, listW = 0.46f * u;
-			DialogSetList(listL + listW / 2f, top - 0.205f * u, listW - 0.016f * u, _setSel, _groupIndex, _setPage,
-				gi => { _setSel = gi; ShowOptions(1); },
-				p => { _setPage = p; ShowOptions(1); });
-			float y0 = top - 0.255f * u;
-			// Actions (right) on the selected set: triangles move it up / down in the list
-			Vector2 isz = new Vector2(OptBtnH * u, OptBtnH * u);
-			float bw = 0.26f * u;
-			float ix = 0.10f * u;
-			float bx = ix + isz.x / 2f + 0.02f * u + bw / 2f;
-			float ry = y0;
-			TriButton(new Vector3(ix, ry, -0.003f), isz, true, _setSel > 0, () => MoveGroup(_setSel, -1));
-			DialogButton("ADD SET", new Vector3(bx, ry, -0.003f), new Vector2(bw, OptBtnH * u), () => { _setSel = AddGroup(); _setPage = _setSel / SetRowsVisible; ShowOptions(1); }, false);
-			ry -= OptRowH * u;
-			TriButton(new Vector3(ix, ry, -0.003f), isz, false, _setSel < n - 1, () => MoveGroup(_setSel, 1));
-			DialogButton("RENAME", new Vector3(bx, ry, -0.003f), new Vector2(bw, OptBtnH * u), () => { _kbText = Data.Groups[_setSel].Name; _kbShift = false; _kbOpen = true; ShowOptions(1); }, false);
-			ry -= OptRowH * u * 1.35f;
-			float dl = ix - isz.x / 2f, dr = bx + bw / 2f;
-			DialogButton("DELETE", new Vector3((dl + dr) / 2f, ry, -0.003f), new Vector2(dr - dl, OptBtnH * u), () => AskDeleteGroup(_setSel), true);
-			// About the selected set (below the buttons)
-			StashGroup g = Data.Groups[_setSel];
+			_setPage = Mathf.Clamp(_setPage, 0, Mathf.Max(0, (n - 1) / ManageRows));
+			float cx = SideL + SideW / 2f;
+			DialogSetList(cx * u, top - OptBodyTop * u, (SideW - 2f * ListPad) * u, _setSel, _groupIndex, _setPage, ManageRows,
+				gi => ChooseSet(gi), p => { _setPage = p; ShowOptions(SetsTab); });
+			// under the list: what is done with the chosen set (the triangles move it in the list)
+			const float bh = 0.045f, gap = 0.006f;
+			float half = (SideW - gap) / 2f, y2 = top - (OptBodyBot - bh / 2f) * u, y1 = y2 + (bh + gap) * u;
+			OptButton("ADD SET", SideL + half / 2f, y1, half, bh, () => ChooseSet(AddGroup()));
+			float tw = (half - gap) / 2f, tx = SideL + half + gap + tw / 2f;
+			TriButton(new Vector3(tx * u, y1, -0.003f), new Vector2(tw * u, bh * u), true, _setSel > 0, () => MoveGroup(_setSel, -1));
+			TriButton(new Vector3((tx + tw + gap) * u, y1, -0.003f), new Vector2(tw * u, bh * u), false, _setSel < n - 1, () => MoveGroup(_setSel, 1));
+			OptButton("RENAME", SideL + half / 2f, y2, half, bh, () => { _kbText = OptSet.Name; _kbShift = _kbCaps = false; _kbOpen = true; ShowOptions(SetsTab); });
+			OptButton("DELETE", SideL + half + gap + half / 2f, y2, half, bh, () => AskDeleteGroup(_setSel), true);
+			// right: its name, what is in it, its settings
+			StashGroup g = OptSet;
+			_geo = SideRow;
+			const float x1 = 0.50f;
+			float y = top - 0.200f * u;
 			int items = 0;
 			foreach (StashPage p in g.Pages) items += p.Entries.Count;
-			_optMsg.transform.localPosition = new Vector3(dl, ry - OptBtnH * u / 2f - 0.04f * u, -0.002f);
-			_optMsg.anchor = TextAnchor.UpperLeft;
-			_optMsg.alignment = TextAlignment.Left;
-			_optMsg.text = g.Name + "\n" + g.Pages.Count + L(" page(s), ", " ページ、") + items + L(" item(s)\n", " アイテム\n") + SetCols(g) + " x " + SetRows(g) + ", " + SetScale(g) + " %"
-				+ (_setSel == _groupIndex ? L("\nshown now", "\nいま表示中") : "");
+			TextMesh nm = DialogText("SetName", new Vector3(_geo.Lx * u, y, -0.002f), 0.0036f * u, TextAnchor.MiddleLeft);
+			nm.text = g.Name;
+			nm.fontStyle = FontStyle.Bold;
+			FitTextSize(nm, 0.36f * u);
+			TextMesh nt = DialogText("SetInfo", new Vector3(x1 * u, y, -0.002f), 0.0025f * u, TextAnchor.MiddleRight);
+			nt.text = g.Pages.Count + L(g.Pages.Count == 1 ? " page, " : " pages, ", " ページ、") + items + L(items == 1 ? " item" : " items", " アイテム") + (_setSel == _groupIndex ? L(", on the board", "、表示中") : "");
+			nt.color = WinQuiet;
+			FitTextSize(nt, 0.33f * u);
+			if (_setSel == _groupIndex) nm.color = ShownSetColor;
+			float step = RowH * u, head = HeadStep * u;
+			y -= head;
+			SectionHead("SIZE", _geo.Lx, x1, y);
+			y -= head;
+			SizeRows(y);
+			y -= 3f * step + head;
+			SectionHead("AMMO", _geo.Lx, x1, y);
+			y -= head;
+			AmmoModeRow(y);
+			y -= head;
+			SectionHead("TABLE", _geo.Lx, x1, y);
+			y -= head;
+			TableRows(y);
+			OptMsg(L("These settings are for the set chosen at the left. Point at a setting's name for a second to read about it.", "左で選んだセットだけの設定です。設定の名前を 1 秒指すと、説明が出ます。"));
+		}
+
+		private void ChooseSet(int i)
+		{
+			_setSel = i;
+			_setPage = i / ManageRows;
+			LoadSizeEdit(); // numbers not applied yet were for the other set
+			ShowOptions(SetsTab);
 		}
 
 		/// <summary>Square window button with a triangle (up / down). Gray triangle = nothing to do.</summary>
@@ -424,14 +438,14 @@ namespace StashBoard
 			StashGroup a = Data.Groups[i];
 			Data.Groups[i] = Data.Groups[j];
 			Data.Groups[j] = a;
+			KeepMiniSet(before);
 			_groupIndex = Data.Groups.IndexOf(shown);
 			Data.CurrentGroup = _groupIndex;
 			_setSel = j;
-			_setPage = j / SetRowsVisible;
-			_sizeSel = _groupIndex;
+			_setPage = j / ManageRows;
 			SaveSoon();
 			FixOthers(before);
-			ShowOptions(1);
+			ShowOptions(SetsTab);
 		}
 
 		private void AskDeleteGroup(int i)
@@ -439,7 +453,7 @@ namespace StashBoard
 			if (i < 0 || i >= Data.Groups.Count) return;
 			StashGroup g = Data.Groups[i];
 			string why = WhyNotDelete(g);
-			if (why != null) { _optMsg.text = why; return; }
+			if (why != null) { OptMsg(why); return; }
 			int items = 0;
 			foreach (StashPage p in g.Pages) items += p.Entries.Count;
 			if (items == 0) { DeleteGroup(g); return; }
@@ -451,9 +465,9 @@ namespace StashBoard
 				{
 					string late = DeleteGroup(g);
 					if (_closing) return;
-					ShowOptions(1);
-					if (late != null && _optMsg != null) _optMsg.text = late;
-				}, () => ShowOptions(1));
+					ShowOptions(SetsTab);
+					if (late != null) OptMsg(late);
+				}, () => ShowOptions(SetsTab));
 		}
 
 		/// <summary>Why the set cannot be deleted now (null: it can). Asked again when the delete is confirmed.</summary>
@@ -475,16 +489,17 @@ namespace StashBoard
 			StashGroup shown = Group;
 			List<StashGroup> before = new List<StashGroup>(Data.Groups);
 			Data.Groups.RemoveAt(i);
+			KeepMiniSet(before);
 			StashBoardPlugin.Log.LogInfo("Deleted page set " + g.Name + ".");
 			_setSel = Mathf.Clamp(i, 0, Data.Groups.Count - 1);
-			_setPage = _setSel / SetRowsVisible;
+			_setPage = _setSel / ManageRows;
+			LoadSizeEdit();
 			if (shownDeleted)
 			{
 				// The shown set is gone: show the next one (its size may differ, so rebuild the board)
 				DiscardShownItems();
 				int ng = Mathf.Clamp(i, 0, Data.Groups.Count - 1);
 				Data.CurrentGroup = ng;
-				_sizeSel = ng;
 				SaveSoon();
 				_groupIndex = ng;
 				FixOthers(before); // the sets after it moved up one: other boards find theirs again (before 1.3.2-a17 they kept the old place)
@@ -493,76 +508,79 @@ namespace StashBoard
 			}
 			_groupIndex = Data.Groups.IndexOf(shown);
 			Data.CurrentGroup = _groupIndex;
-			_sizeSel = _groupIndex;
 			SaveSoon();
 			FixOthers(before);
 			UpdateTexts();
-			if (_modal == ModalKind.Options) ShowOptions(1);
+			if (_modal == ModalKind.Options) ShowOptions(SetsTab);
 			return null;
 		}
 
 		// ---------- keyboard for set names ----------
 
-		private static readonly string[] KeyRows = { "1234567890", "QWERTYUIOP", "ASDFGHJKL-", "ZXCVBNM_.!" };
+		// As a PC's (US) keyboard: each row a little further right than the one above, Shift and Caps at the left, Back / Enter / Shift
+		// at the right (the user, 1.4.0-a97; until then four rows of ten under each other). No " < > \ : names are shown as rich text.
+		private static readonly string[] KeyRows = { "`1234567890-", "qwertyuiop[]", "asdfghjkl", "zxcvbnm,." };
+		private static readonly string[] KeyRowsShift = { "~!@#$%^&*()_", "QWERTYUIOP{}", "ASDFGHJKL", "ZXCVBNM,." };
+		private static readonly float[] KeyRowX = { 0f, 1.5f, 1.75f, 2.25f }; // where a row's first key starts, in keys
+		private const float KeyRowLen = 13.5f; // all rows' width, in keys
 
-		private void BuildKeyboard(float w, float top, float h)
+		private void BuildKeyboard(float top)
 		{
 			float u = _ui;
-			float lx = -w / 2f + 0.06f * u;
+			float lx = -0.47f * u;
 			TextMesh cap = DialogText("KbCaption", new Vector3(lx, top - 0.225f * u, -0.002f), 0.0026f * u, TextAnchor.MiddleLeft);
-			cap.text = "New name for " + Data.Groups[_setSel].Name + ":";
-			cap.color = new Color(0.70f, 0.73f, 0.78f, 1f);
+			cap.text = L("New name for " + OptSet.Name + ":", OptSet.Name + " の新しい名前：");
+			cap.color = WinQuiet;
 			_kbField = DialogText("KbField", new Vector3(lx, top - 0.285f * u, -0.002f), 0.0042f * u, TextAnchor.MiddleLeft);
-			float key = 0.068f * u, gap = 0.008f * u, kh = 0.058f * u;
-			float y = top - 0.36f * u;
-			foreach (string row in KeyRows)
+			float pitch = 0.070f * u, gap = 0.007f * u, kh = 0.058f * u;
+			float x0 = -KeyRowLen * pitch / 2f, y = top - 0.36f * u;
+			// a key from column a to b (in keys)
+			BoardButton put(string label, float a, float b, float ky, Action act) =>
+				DialogButton(label, new Vector3(x0 + (a + b) / 2f * pitch, ky, -0.003f), new Vector2((b - a) * pitch - gap, kh), act, false);
+			for (int r = 0; r < KeyRows.Length; r++)
 			{
-				float x = -(row.Length * key + (row.Length - 1) * gap) / 2f + key / 2f;
-				foreach (char ch in row)
+				float ky = y - r * (kh + gap);
+				float at = KeyRowX[r];
+				for (int k = 0; k < KeyRows[r].Length; k++, at += 1f)
 				{
-					char c = ch;
-					DialogButton(KeyLabel(c), new Vector3(x, y, -0.003f), new Vector2(key, kh), () => TypeKey(c), false);
-					x += key + gap;
+					char low = KeyRows[r][k], high = KeyRowsShift[r][k];
+					// Caps: letters only, as on a PC; Shift with it turns them small again
+					char c = (char.IsLetter(low) ? _kbShift != _kbCaps : _kbShift) ? high : low;
+					put(c.ToString(), at, at + 1f, ky, () => TypeKey(c));
 				}
-				y -= kh + gap;
-			}
-			// SHIFT | SPACE | DEL | CLEAR, side by side without overlapping
-			float[] widths = { 0.15f * u, 0.30f * u, 0.12f * u, 0.15f * u };
-			string[] labels = { "SHIFT", "SPACE", "DEL", "CLEAR" };
-			float total = gap * (widths.Length - 1);
-			foreach (float wd in widths) total += wd;
-			float sxk = -total / 2f;
-			for (int k = 0; k < widths.Length; k++)
-			{
-				float cx = sxk + widths[k] / 2f;
-				Action act;
-				switch (k)
+				if (r == 0) put("BACK", at, KeyRowLen, ky, () => { if (_kbText.Length > 0) _kbText = _kbText.Substring(0, _kbText.Length - 1); UpdateKbField(); });
+				else if (r == 2)
 				{
-					case 0: act = () => { _kbShift = !_kbShift; ShowOptions(1); }; break;
-					case 1: act = () => TypeKey(' '); break;
-					case 2: act = () => { if (_kbText.Length > 0) _kbText = _kbText.Substring(0, _kbText.Length - 1); UpdateKbField(); }; break;
-					default: act = () => { _kbText = ""; UpdateKbField(); }; break;
+					put("CAPS", 0f, KeyRowX[r], ky, () => { _kbCaps = !_kbCaps; ShowOptions(SetsTab); }).Lit = _kbCaps;
+					put("ENTER", at, KeyRowLen, ky, ApplyRename);
 				}
-				BoardButton kbb = DialogButton(labels[k], new Vector3(cx, y, -0.003f), new Vector2(widths[k], kh), act, false);
-				if (k == 0) kbb.Lit = _kbShift;
-				sxk += widths[k] + gap;
+				else if (r == 3)
+				{
+					Action shift = () => { _kbShift = !_kbShift; ShowOptions(SetsTab); };
+					put("SHIFT", 0f, KeyRowX[r], ky, shift).Lit = _kbShift;
+					put("SHIFT", at, KeyRowLen, ky, shift).Lit = _kbShift;
+				}
 			}
+			float ly = y - KeyRows.Length * (kh + gap);
+			put("SPACE", 3.5f, 10f, ly, () => TypeKey(' '));
+			put("CLEAR", 11.25f, KeyRowLen, ly, () => { _kbText = ""; UpdateKbField(); });
 			// OK / CANCEL at the bottom (no CLOSE while typing)
-			DialogButton("OK", new Vector3(-0.15f * u, -h / 2f + 0.06f * u, -0.003f), new Vector2(0.26f * u, OptBtnH * u), ApplyRename, false);
-			DialogButton("CANCEL", new Vector3(0.15f * u, -h / 2f + 0.06f * u, -0.003f), new Vector2(0.26f * u, OptBtnH * u), () => { _kbOpen = false; ShowOptions(1); }, false);
-			_optMsg.text = "";
+			// (no CLOSE while typing)
+			OptButton("OK", -0.15f, top - 0.80f * u, 0.26f, 0.065f, ApplyRename);
+			OptButton("CANCEL", 0.15f, top - 0.80f * u, 0.26f, 0.065f, () => { _kbOpen = false; ShowOptions(SetsTab); });
+			OptMsg("");
 			UpdateKbField();
-		}
-
-		private string KeyLabel(char c)
-		{
-			return char.IsLetter(c) && !_kbShift ? char.ToLowerInvariant(c).ToString() : c.ToString();
 		}
 
 		private void TypeKey(char c)
 		{
-			if (_kbText.Length >= 16) return;
-			_kbText += char.IsLetter(c) && !_kbShift ? char.ToLowerInvariant(c) : c;
+			if (_kbText.Length < 16) _kbText += c;
+			if (_kbShift && c != ' ')
+			{
+				_kbShift = false; // for one key; CAPS stays
+				ShowOptions(SetsTab);
+				return;
+			}
 			UpdateKbField();
 		}
 
@@ -574,13 +592,20 @@ namespace StashBoard
 		private void ApplyRename()
 		{
 			string name = _kbText.Trim();
-			if (name.Length == 0) { if (_optMsg != null) _optMsg.text = L("Enter a name.", "名前を入力してください。"); return; }
-			Data.Groups[_setSel].Name = name;
+			if (name.Length == 0) { OptMsg(L("Enter a name.", "名前を入力してください。")); return; }
+			StashGroup set = OptSet;
+			if (Data.Groups.Exists(g => g != set && string.Equals(g.Name, name, StringComparison.OrdinalIgnoreCase)))
+			{
+				// scene saves and DELETED tell sets by their names
+				OptMsg(L("Another set has this name.", "同じ名前のセットがあります。"));
+				return;
+			}
+			set.Name = name;
 			SaveSoon();
 			FixOthers(new List<StashGroup>(Data.Groups)); // their set name, in their windows and set lists too
 			_kbOpen = false;
 			UpdateTexts();
-			ShowOptions(1);
+			ShowOptions(SetsTab);
 		}
 	}
 }

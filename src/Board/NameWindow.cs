@@ -33,6 +33,9 @@ namespace StashBoard
 		}
 
 		private bool _tooltipModMissing, _tooltipIcon, _tooltipAway, _tooltipJa;
+		private int _tooltipSays;
+		private string _tooltipNeed;
+		private GameObject _tooltipMask; // depth mask behind the window
 
 		/// <summary>An item of this board is pointed at (or reached) this frame.</summary>
 		private bool PointingAtItem()
@@ -42,22 +45,25 @@ namespace StashBoard
 
 		private void UpdateTooltip()
 		{
-			if (IsMini)
+			if (IsMini && !IsBagBoard)
 			{
-				// the board draws the small page's nameplate (bigger, and free to reach over the board)
+				// the board draws the small page's nameplate (bigger, and free to reach over the board); a bag's panel has no
+				// board behind it: it draws its own
 				if (_tooltipRoot != null && _tooltipRoot.activeSelf) _tooltipRoot.SetActive(false);
 				return;
 			}
 			Board src = this;
 			Vector3 local = _tooltipLocal;
 			bool show = !_textHidden && PointingAtItem();
-			if (!show && !_textHidden && _miniBoard != null && !_miniBoard._closing && _miniBoard.PointingAtItem())
+			for (int k = 0; k < MiniKids && !show && !_textHidden; k++)
 			{
-				src = _miniBoard;
-				local = transform.InverseTransformPoint(_miniBoard.transform.TransformPoint(_miniBoard._tooltipLocal));
+				Board m = MiniKid(k);
+				if (m == null || !m.PointingAtItem()) continue;
+				src = m;
+				local = transform.InverseTransformPoint(m.transform.TransformPoint(m._tooltipLocal));
 				show = true;
 			}
-			bool del = !show && !_textHidden && PointingAtDeleted(); // an item of the side panel's DELETED list
+			bool del = !show && !_textHidden && PointingAtDeleted(); // an item of the side panel's DELETED list, or of the BAG slot's
 			if (del)
 			{
 				local = _delPointedAt;
@@ -70,22 +76,26 @@ namespace StashBoard
 				return;
 			}
 			StashEntry e = del ? _delPointed.Item : src._tooltipEntry;
-			bool trash = _trashMode;
+			bool trash = _trashMode && !(del && _delPointed.BagId != null); // the BAG slot's list: only taking out
 			bool modMissing = !del && src._modMissing.Contains(e.Id);
+			string need = del || _trashMode ? null : src.NeedTextOf(e); // the same string until it changes
 			bool isIcon = !del && src._iconEntries.Contains(e.Id), isAway = isIcon && src._away.Contains(e.Id);
+			int says = isIcon ? src.SaysOf(e.Id) : 0;
 			if (del)
 			{
 				_tooltipFor = null; // made again for the next stored item
 				_tooltipString = _delPlate;
 			}
-			else if (_tooltipFor != e || _tooltipForTrash != _trashMode || (object)_tooltipCal != (object)e.Caliber || _tooltipString == null || _tooltipModMissing != modMissing || _tooltipIcon != isIcon || _tooltipAway != isAway || _tooltipJa != Ja)
+			else if (_tooltipFor != e || _tooltipForTrash != _trashMode || (object)_tooltipCal != (object)e.Caliber || _tooltipString == null || _tooltipModMissing != modMissing || (object)_tooltipNeed != (object)need || _tooltipIcon != isIcon || _tooltipAway != isAway || _tooltipSays != says || _tooltipJa != Ja)
 			{
 				_tooltipFor = e;
 				_tooltipForTrash = _trashMode;
 				_tooltipCal = e.Caliber;
 				_tooltipModMissing = modMissing;
+				_tooltipNeed = need;
 				_tooltipIcon = isIcon;
 				_tooltipAway = isAway;
+				_tooltipSays = says;
 				_tooltipJa = Ja;
 				List<string> miss = null;
 				if (modMissing && !_trashMode) src._missingParts.TryGetValue(e.Id, out miss);
@@ -94,8 +104,9 @@ namespace StashBoard
 				string first = nl < 0 ? name : name.Substring(0, nl), rest = nl < 0 ? "" : name.Substring(nl);
 				_tooltipString = (_trashMode ? L("DELETE:  ", "削除：  ") : "") + first
 					+ (modMissing && !_trashMode ? L("   (mod missing: not loaded)", "   （mod が足りないため、読み込んでいません）")
-					: isAway && !_trashMode ? L("   (on another board: trigger / grip brings it here)", "   （ほかのボードにあります。トリガー / グリップでこちらに移します）")
-					: isIcon && !_trashMode ? L("   (icon: trigger / grip to load)", "   （アイコン表示。トリガー / グリップで読み込みます）") : "") + rest + (miss != null ? MissingLines(miss) : "");
+					: isAway && !_trashMode ? L("   (on another board)", "   （別のボードにあります）")
+					: says == SayBlocked && !_trashMode ? L("   (cannot be loaded now)", "   （今は読み込めません）")
+					: says == SayAgain && !_trashMode ? L("   (press again to load)", "   （もう一度押すと読み込みます）") : "") + rest + (miss != null ? MissingLines(miss) : "") + (need != null ? "\n" + need : "");
 			}
 			string text = _tooltipString;
 			if (_tooltipTrash != trash || _tooltipMeshId != e.Id)
@@ -148,6 +159,18 @@ namespace StashBoard
 			}
 			_tooltipRoot.transform.localPosition = new Vector3(x, y, tz);
 			_tooltipBack.transform.localPosition = new Vector3(w / 2f, -h / 2f, 0.001f);
+			// no text behind the window shows through it, of the cards, a bag's message or its bar (the user, a82: a message came out
+			// over the name), nor the game's UI (the item spawner's, a32)
+			if (_tooltipMask == null)
+			{
+				_tooltipMask = MakeDepthMask("TooltipDepth", Vector3.zero, Vector2.one, true);
+				if (_tooltipMask != null) _tooltipMask.transform.SetParent(_tooltipRoot.transform, false);
+			}
+			if (_tooltipMask != null)
+			{
+				_tooltipMask.transform.localPosition = new Vector3(w / 2f, -h / 2f, 0.002f);
+				_tooltipMask.transform.localScale = new Vector3(w, h, 1f);
+			}
 			_tooltipText.transform.localPosition = new Vector3(0.01f * _ui, -h / 2f, 0f);
 			if (Mathf.Abs(w - _tooltipW) > 0.002f || Mathf.Abs(h - _tooltipH) > 0.002f)
 			{
@@ -156,6 +179,7 @@ namespace StashBoard
 				List<Vector3> v = new List<Vector3>();
 				List<Color> col = new List<Color>();
 				List<int> t = new List<int>();
+				// as up to a44 (the user, a55: a47's darker plate back to the old one)
 				Color wt = trash ? new Color(0.55f, 0.06f, 0.04f, 0.95f) : _pal.WindowTop;
 				Color wb = trash ? new Color(0.30f, 0.03f, 0.02f, 0.95f) : _pal.WindowBottom;
 				Color wl = trash ? new Color(1f, 0.80f, 0.10f, 1f) : _pal.WindowLine;

@@ -22,7 +22,7 @@ namespace StashBoard
 
 		private static readonly Dictionary<string, string> _map = new Dictionary<string, string>();
 		private static string _path;
-		private static bool _dirty, _reflectFailed;
+		private static bool _dirty, _reflectFailed, _roundsLearned;
 		private static FieldInfo _prefabField;
 		private static readonly HashSet<string> _seen = new HashSet<string>(); // checked this session
 		public static string SampleBundle; // for the log: what a bundle path looks like
@@ -72,6 +72,37 @@ namespace StashBoard
 			if (_map.TryGetValue(id, out old) && old == mod) return;
 			_map[id] = mod;
 			_dirty = true;
+		}
+
+		/// <summary>
+		/// Remember the mod of every round class a mod adds ("RC:class", once per session), so an item whose rounds' mod is
+		/// missing in another profile can name it (RoundClasses). The game's own classes are left out: they are never missing.
+		/// Two mods may use the same number (for different calibers): the first one seen this session is kept.
+		/// </summary>
+		public static void LearnRounds()
+		{
+			if (_roundsLearned) return;
+			Dictionary<FireArmRoundType, Dictionary<FireArmRoundClass, FVRFireArmRoundDisplayData.DisplayDataClass>> types = RoundClasses.Types();
+			if (types == null || types.Count == 0) return;
+			_roundsLearned = true;
+			HashSet<string> now = new HashSet<string>();
+			foreach (KeyValuePair<FireArmRoundType, Dictionary<FireArmRoundClass, FVRFireArmRoundDisplayData.DisplayDataClass>> t in types)
+			{
+				if (t.Value == null) continue;
+				foreach (KeyValuePair<FireArmRoundClass, FVRFireArmRoundDisplayData.DisplayDataClass> c in t.Value)
+				{
+					if (c.Value == null || c.Value.ObjectID == null) continue;
+					string key = RoundClasses.Prefix + (int)c.Key;
+					if (now.Contains(key)) continue;
+					string mod = ModOf(c.Value.ObjectID);
+					if (mod == null || mod == "H3VR") continue;
+					now.Add(key);
+					string old;
+					if (_map.TryGetValue(key, out old) && old == mod) continue;
+					_map[key] = mod;
+					_dirty = true;
+				}
+			}
 		}
 
 		/// <summary>The mod a part came from, if it was ever seen installed; else null.</summary>

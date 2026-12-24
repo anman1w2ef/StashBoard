@@ -41,8 +41,11 @@ namespace StashBoard
 			float gameMs = Time.unscaledDeltaTime * 1000f;  // the whole previous frame
 			_slowPart = null;
 			_slowPartMs = _lapAt = 0.0;
+			long made0 = StashBoardPlugin.IsTest || StashBoardPlugin.DetailedLog.Value ? Perf.ScriptsNow() : 0;
 			_frameWatch.Reset();
 			_frameWatch.Start();
+			try { KeepBlueLasers(); }
+			catch (Exception ex) { PointerFailed(ex); }
 			try { LateUpdateBoard(); }
 			finally
 			{
@@ -51,6 +54,7 @@ namespace StashBoard
 				float ms = (float)_frameWatch.Elapsed.TotalMilliseconds;
 				int gc1 = Perf.GcCount();
 				_gcSeen = gc1;
+				if (made0 > 0) Perf.MadeByBoards += Math.Max(0L, Perf.ScriptsNow() - made0);
 				_frameMsAvg = _frameMsAvg < 0f ? ms : _frameMsAvg + (ms - _frameMsAvg) * 0.02f;
 				if (Time.unscaledTime >= _frameMaxResetAt) { _frameMaxResetAt = Time.unscaledTime + 5f; _frameMsMax = 0f; }
 				if (ms > _frameMsMax) _frameMsMax = ms;
@@ -93,8 +97,17 @@ namespace StashBoard
 			if (_statText != null && Time.unscaledTime >= _statNext) UpdateStatPanel();
 			Lap("stats panel");
 			MeasureItemSizes();
+			UpdatePartsLeft();
+			UpdateLater();
 			Lap("item sizes");
 			if (_closing) return;
+			RankBoards(); // the nearer board drawn over the farther one (Drawing.cs)
+			if (_bag != null)
+			{
+				if (!FollowBag()) return; // a bag's panel: in front of the bag (BagPanel.cs)
+				PlaceMyWindows();
+			}
+			else if (_isWindow && !FollowWindow()) return; // a pouch window: with its bag's panel
 			if (IsMini && _miniParent != null && _trashMode != _miniParent._trashMode)
 			{
 				// the board's TRASH MODE
@@ -181,6 +194,7 @@ namespace StashBoard
 				if (hand == null) continue;
 				HandState hs = _hands[i];
 				FVRPhysicalObject cur = ResolveHeld(hand);
+				bool covered = CoveredFor(hand) || HoldsOwnBag(cur); // a bag board over this one has the hand, or its own bag is held (BagPanel.cs): no place shown here
 
 				if (hs.LastHeld != null && hs.LastHeld != cur)
 				{
@@ -188,6 +202,7 @@ namespace StashBoard
 					FVRPhysicalObject o = hs.LastHeld;
 					if (o != null && !o.IsHeld && !o.IsAltHeld && o.QuickbeltSlot == null && _modal == ModalKind.None && hs.GhostFor == o)
 					{
+						if (hs.OverBin || hs.OverAmmo || hs.MergeTarget != null || (hs.Visible && hs.Valid)) NoteAct(hand, null);
 						if (hs.OverBin) TrashObject(o);
 						else if (hs.OverAmmo) DropAtAmmo(o as FVRFireArmRound);
 						else if (hs.MergeTarget != null) MergeInto(o, hs.MergeTarget);
@@ -199,7 +214,8 @@ namespace StashBoard
 				}
 				hs.LastHeld = cur;
 
-				UpdateGhost(hs, hand, cur);
+				UpdateGhost(hs, hand, covered ? null : cur);
+				UpdateNextRound(hs, hand, covered ? null : cur);
 				if ((hs.Visible || hs.OverBin || hs.OverAmmo) && hs.HeadTitle != null) placing = hs;
 				{
 					// a light buzz when where it would go changes (other cells, the bin, a stack); not for turning in place
@@ -207,15 +223,19 @@ namespace StashBoard
 					bool changed = kind != hs.PlaceKind
 						|| (kind == 0 && (hs.X != hs.PlaceX || hs.Y != hs.PlaceY || hs.W != hs.PlaceW || hs.H != hs.PlaceH))
 						|| (kind == 2 && hs.MergeTarget != hs.PlaceStack);
-					if (kind >= 0 && changed) Buzz(hand, 1);
+					if (kind >= 0 && changed && !OtherActed(hand)) Buzz(hand, 1);
 					hs.PlaceKind = kind;
 					hs.PlaceX = hs.X; hs.PlaceY = hs.Y; hs.PlaceW = hs.W; hs.PlaceH = hs.H;
 					hs.PlaceStack = hs.MergeTarget;
+					// and when a magazine comes to where B / Y puts its rounds in (the green place, AmmoMarks.cs)
+					bool gives = GivesNear(i, hand);
+					if (gives && !hs.Gives && !(kind >= 0 && changed)) Buzz(hand, 1);
+					hs.Gives = gives;
 				}
 
 				if (cur == null && hand.CurrentInteractable == null)
 				{
-					UpdateEmptyHand(i, hand);
+					if (!covered || _dragHand == i) UpdateEmptyHand(i, hand);
 				}
 				else if (_dragHand == i) EndDrag();
 				if (_closing) return; // CLOSE was pressed
@@ -225,7 +245,6 @@ namespace StashBoard
 			UpdateDeleted();
 			UpdateAmmo();
 			Lap("side panel, DELETED, AMMO");
-			if (_ammoSetButton != null) _ammoSetButton.Lit = _hands[0].OverAmmo || _hands[1].OverAmmo; // rounds held there go into this set
 
 			foreach (BoardButton b in _buttons)
 			{
@@ -233,6 +252,8 @@ namespace StashBoard
 				Material m = b.Lit ? b.LitMat : (b.Hover && Usable(b) ? b.HoverMat : b.Normal);
 				if (m == null) m = b.Hover ? _matButtonHover : _matButton;
 				if (b.Renderer.sharedMaterial != m) b.Renderer.sharedMaterial = m;
+				if (b.Lit && b.LitBar == null && b.Layer > 0) AddLitBar(b, b.BarLeft); // lists and windows: made when first lit
+				if (b.LitBar != null && b.LitBar.activeSelf != b.Lit) b.LitBar.SetActive(b.Lit);
 			}
 			bool binHot = false;
 			foreach (HandState h in _hands) if (h.OverBin) binHot = true;
@@ -250,6 +271,7 @@ namespace StashBoard
 			foreach (BoardButton b in _buttons)
 				if (b.Hover && b.Hint != null && b.Layer == 0 && _modal == ModalKind.None) { _hintButton = b; break; }
 			UpdateHelp();
+			if (_isWindow) UpdateWindowLockTag();
 			foreach (BoardButton b in _buttons) b.Hover = false;
 			foreach (BoardButton b in _handles) b.Hover = false;
 
@@ -267,11 +289,11 @@ namespace StashBoard
 			if (_infoText != null)
 			{
 				string info = null;
-				if (_flashText != null && Time.unscaledTime < _flashUntil) info = _flashText;
+				if (_flashText != null && Time.unscaledTime < _flashUntil && (placing != null || !WarningAtLeft())) info = _flashText;
 				bool message = info != null;
 				if (info == null)
 				{
-					int key = (_loading ? 1 : 0) + (_waitingMods ? 3 : 0) + (Ja ? 13 : 0) + Page.Entries.Count * 5 + _errorEntries.Count * 100003 + _lossyEntries.Count * 7919 + _modMissing.Count * 31 + _iconEntries.Count * 211 + _away.Count * 1000003;
+					int key = (_loading ? 1 : 0) + (_waitingMods ? 3 : 0) + (Ja ? 13 : 0) + Page.Entries.Count * 5 + _errorEntries.Count * 100003 + _lossyEntries.Count * 7919 + _modMissing.Count * 31 + _misfits.Count * 50021 + _iconEntries.Count * 211 + _away.Count * 1000003 + _saidWaiting * 1009 + _saidBlocked * 15013;
 					if (key != _infoKey || _infoIdle == null)
 					{
 						_infoKey = key;
@@ -279,16 +301,20 @@ namespace StashBoard
 							: _loading ? L("Loading page...", "ページを読み込み中...") : L(Page.Entries.Count + " item(s) on this page", "このページのアイテム " + Page.Entries.Count + " 個");
 						if (_errorEntries.Count > 0) _infoIdle += L(", " + _errorEntries.Count + " could not load (orange)", "、読み込めない物 " + _errorEntries.Count + " 個（オレンジ）");
 						int lossy = _lossyEntries.Count - _modMissing.Count;
-						if (_modMissing.Count > 0) _infoIdle += L(", " + _modMissing.Count + " not loaded: mod missing (yellow)", "、mod がなく読み込んでいない物 " + _modMissing.Count + " 個（黄）");
+						if (_modMissing.Count > 0) _infoIdle += L(", " + _modMissing.Count + " not loaded: mod missing", "、mod がなく読み込んでいない物 " + _modMissing.Count + " 個");
 						if (lossy > 0) _infoIdle += L(", " + lossy + " with missing parts (yellow)", "、部品が欠けている物 " + lossy + " 個（黄）");
-						int icons = _iconEntries.Count - _away.Count;
-						if (icons > 0) _infoIdle += L(", " + icons + " shown as icons (trigger / grip to load)", "、アイコン表示 " + icons + " 個（トリガー / グリップで読み込み）");
-						if (_away.Count > 0) _infoIdle += L(", " + _away.Count + " on another board (trigger / grip to bring here)", "、別のボードにある物 " + _away.Count + " 個（トリガー / グリップでこちらへ）");
+						if (_misfits.Count > 0) _infoIdle += L(", " + _misfits.Count + " without room for the new size (pink)", "、大きさが変わって場所が足りない物 " + _misfits.Count + " 個（ピンク）");
+						int icons = _iconEntries.Count - _away.Count - _saidWaiting - _saidBlocked;
+						if (icons > 0) _infoIdle += L(", " + icons + " not loaded (icon)", "、未読み込み " + icons + " 個（アイコン）");
+						if (_saidWaiting > 0) _infoIdle += L(", " + _saidWaiting + " waiting", "、待機中 " + _saidWaiting + " 個");
+						if (_saidBlocked > 0) _infoIdle += L(", " + _saidBlocked + " cannot be loaded now", "、今は読み込めない物 " + _saidBlocked + " 個");
+						if (_away.Count > 0) _infoIdle += L(", " + _away.Count + " on another board", "、別のボードにある物 " + _away.Count + " 個");
 					}
 					info = _infoIdle;
 				}
 				FitHeadLine(info, message);
 			}
+			if (IsBagBoard) UpdateBagParts();
 		}
 	}
 }

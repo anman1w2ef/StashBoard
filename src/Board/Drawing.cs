@@ -37,6 +37,7 @@ namespace StashBoard
 		private const int QDialogInset = QBase + 92; // darker panels inside a window, drop-down backing
 		private const int QDialogButton = QBase + 93;
 		private const int QDialogText = QBase + 94;
+		private const int QDialogKnob = QBase + 95;   // a slider's and a switch's knob: over the bar
 		private const int QTooltip = QBase + 100;
 		private const int QTooltipText = QBase + 101;
 
@@ -147,6 +148,170 @@ namespace StashBoard
 			return o;
 		}
 
+		// ---------- which board is drawn over which ----------
+		// The boards' parts are see-through, and Unity draws see-through things by render queue first, by distance only within
+		// one queue. So where two boards overlap (a bag's panel in front of the stash board), parts of the one behind came out
+		// over the one in front (its cards over the other's cells, ...). Each frame the boards are ranked by their distance from
+		// the head: the nearest keeps its queues, the next one is drawn QueueBand lower, the rest two bands lower (the queues stay
+		// above 2500, under which Unity draws things as solid). A board's own small views (side page, AMMO slot) go with it.
+		// Ghosts (static materials, QGhost) are not moved. 1.3.3-a3.
+		// The flat parts at the bottom (backings, screens, cell frames, cards: base queues FlatLow .. QCards) have a place of their own
+		// since 1.4.0-a83: before the depth masks (QFirstMask), all boards' from the farthest to the nearest, each board and each pouch
+		// window FlatLevels queues. So behind a bag's panel or a pouch's window the frames and cards still show through its backing,
+		// and only what comes after the masks (texts, buttons) is hidden (the user, a82: only the texts were meant to go).
+		private const int QueueBand = 110; // more than all of a board's other queues (QFootprint .. QTooltipText)
+		private const int FlatLow = QBase - 4, FlatLevels = QCards - FlatLow + 1; // a bag's backings first
+		private const int QFlat = 2501, FlatBands = (QFirstMask - QFlat) / FlatLevels;
+		private int _qOffset, _qSeen;
+		private int _flatBand = FlatBands - 1, _flatWant = FlatBands - 1;
+		private readonly Dictionary<Material, int> _qBase = new Dictionary<Material, int>();
+		private static int _rankFrame = -1;
+		private static readonly List<Board> _rankBuf = new List<Board>();
+		private static readonly List<float> _rankDist = new List<float>();
+
+		/// <summary>Once a frame (from any board): every board's queues, by its distance from the head.</summary>
+		private static void RankBoards()
+		{
+			if (_rankFrame == Time.frameCount) return;
+			_rankFrame = Time.frameCount;
+			FVRPlayerBody body = GM.CurrentPlayerBody;
+			if (body == null || body.Head == null) return;
+			Vector3 head = body.Head.position;
+			_rankBuf.Clear();
+			_rankDist.Clear();
+			foreach (Board b in All)
+			{
+				if (b == null || b._closing || b._miniParent != null) continue;
+				float d = (b.transform.position - head).sqrMagnitude;
+				// a bag's panel comes before the stash boards: held up to a board, it is in front of it, but the board's middle may be
+				// nearer to the head than the panel's (the user, a28: the board's TRASH and UNLOAD showed through the panel). Behind
+				// a board's screens it is still hidden by them (they write depth).
+				if (b.IsBagBoard) d -= 1e6f;
+				int i = 0;
+				while (i < _rankDist.Count && _rankDist[i] <= d) i++;
+				_rankBuf.Insert(i, b);
+				_rankDist.Insert(i, d);
+			}
+			RankFlat();
+			for (int i = 0; i < _rankBuf.Count; i++) _rankBuf[i].SetQueueOffset(-Mathf.Min(i, 2) * QueueBand);
+			// a pouch window of a small page (a bag on the side page, MiniPanel.cs): one band over the stash board, which goes a band
+			// lower for it. In the board's band, its backing and the board's cells and cards came and went with the angle (the user, a40).
+			foreach (Board b in _bagWindows)
+				if (b != null && !b._closing && b._winRoot != null && b._winRoot._miniParent != null && b._winRoot._miniParent._qOffset > -QueueBand)
+					b._winRoot._miniParent.SetQueueOffset(-QueueBand);
+			// a pouch window: in its bag's panel's band, so it is drawn over the panel and under the panel's grab points and
+			// padlock (BagPanel.cs QGrabBack)
+			foreach (Board b in _bagWindows)
+				if (b != null && !b._closing && b._winRoot != null)
+					b.SetQueueOffset(b._winRoot._miniParent != null ? Mathf.Min(0, b._winRoot._miniParent._qOffset + QueueBand) : b._winRoot._qOffset);
+			// small views last, after their boards' bands are set. Before a44 they came before the windows': a window's speedloader
+			// slot took the band the window was ranked in by its own distance, and when that was under the window's (its panel's),
+			// the window's backing was drawn over the slot (the user, a38 .. a43: its frame went dark as the bag turned).
+			foreach (Board b in All)
+				if (b != null && !b._closing && b._miniParent != null) b.SetQueueOffset(b._miniParent._qOffset);
+		}
+
+		/// <summary>The flat parts' places: the farthest board first, each followed by its pouch windows (the nearest last).</summary>
+		private static void RankFlat()
+		{
+			int n = 0;
+			foreach (Board b in _rankBuf) b._flatWant = -1;
+			for (int i = _rankBuf.Count - 1; i >= 0; i--)
+			{
+				Board b = _rankBuf[i];
+				if (WindowRoot(b) != null) continue;
+				b._flatWant = n++;
+				for (int k = _rankBuf.Count - 1; k >= 0; k--)
+					if (WindowRoot(_rankBuf[k]) == b) _rankBuf[k]._flatWant = n++;
+			}
+			int down = Mathf.Max(0, FlatBands - n); // the nearest at the top; too many: the farthest share the bottom
+			foreach (Board b in _rankBuf) b._flatWant = Mathf.Clamp(b._flatWant < 0 ? FlatBands - 1 : b._flatWant + down - Mathf.Max(0, n - FlatBands), 0, FlatBands - 1);
+			foreach (Board b in All)
+				if (b != null && !b._closing && b._miniParent != null) b._flatWant = b._miniParent._flatWant;
+		}
+
+		/// <summary>The board a pouch window belongs to (a bag's panel, or the stash board whose side page shows the bag); null: no window.</summary>
+		private static Board WindowRoot(Board b)
+		{
+			if (!b._isWindow || b._winRoot == null) return null;
+			return b._winRoot._miniParent ?? b._winRoot;
+		}
+
+		private int QueueOf(int q) { return q >= FlatLow && q <= QCards ? QFlat + _flatBand * FlatLevels + q - FlatLow : q + _qOffset; }
+
+		/// <summary>A material of the board made with another queue: q before the board's offset.</summary>
+		private void SetBaseQueue(Material m, int q)
+		{
+			_qBase[m] = q;
+			m.renderQueue = QueueOf(q);
+		}
+
+		/// <summary>Every material of the board drawn off queues lower (0: as made). New materials get it too.</summary>
+		private void SetQueueOffset(int off)
+		{
+			int from = off == _qOffset && _flatWant == _flatBand ? _qSeen : 0;
+			if (from >= _owned.Count && from > 0) return;
+			_qOffset = off;
+			_flatBand = _flatWant;
+			for (int i = from; i < _owned.Count; i++)
+			{
+				Material m = _owned[i] as Material;
+				if (m == null) continue;
+				int b;
+				if (!_qBase.TryGetValue(m, out b))
+				{
+					b = m.renderQueue; // as made (before any offset)
+					_qBase[m] = b;
+				}
+				int q = QueueOf(b);
+				if (m.renderQueue != q) m.renderQueue = q;
+			}
+			_qSeen = _owned.Count;
+		}
+
+		// ---------- depth mask ----------
+		// The boards' see-through parts write no depth, so see-through things the game draws later (the item spawner's screen and
+		// other UI, queue 3000) came out over them even from behind. The stash board's screens are solid (they write depth);
+		// a bag's panel has only a faint backing, so it gets a depth mask behind it: a quad that writes depth and no color (the
+		// Standard shader with blend Zero One), drawn after the board's parts and before the game's UI. 1.3.3-a4.
+		private const int QDepthMask = 2990;
+		// Drawn before every board's see-through parts, whatever band they are in (RankBoards: two bands under QBase - 4 at the
+		// lowest), and after the solid things (2500): no board's texts, buttons and cards behind it are drawn at all. Up to a69 it was
+		// in its own board's band (QScreenFx): the stash board was drawn before it, and its texts came through a bag's
+		// see-through backing (the user, a69).
+		private const int QFirstMask = QBase - 2 * QueueBand - 5; // before QFootprint of the lowest band; the flat parts are before it (QFlat)
+		private Material _depthMaskMat;
+		private static Material _firstMaskMat; // one for all boards: it is in no band (not Own: SetQueueOffset would move it)
+		private static bool _depthMaskFailed;
+
+		/// <summary>
+		/// An invisible quad that hides see-through things drawn later behind it; null if the shader is missing (logged once).
+		/// first: also every board's texts and buttons behind it (QFirstMask), not its cell frames and cards (QFlat). It hides only what is behind the quad itself, so a
+		/// part that stands out toward you needs one right behind it: seen at an angle, it is over things beside the panel's.
+		/// </summary>
+		private GameObject MakeDepthMask(string name, Vector3 localPos, Vector2 size, bool first = false)
+		{
+			Material m = first ? _firstMaskMat : _depthMaskMat;
+			if (m == null)
+			{
+				Shader sh = _depthMaskFailed ? null : Shader.Find("Standard");
+				if (sh == null)
+				{
+					if (!_depthMaskFailed) StashBoardPlugin.Log.LogWarning("Standard shader not found: what is behind a bag's panel may show over it.");
+					_depthMaskFailed = true;
+					return null;
+				}
+				m = new Material(sh);
+				m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.Zero);
+				m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.One);
+				m.SetFloat("_ZWrite", 1f);
+				m.renderQueue = first ? QFirstMask : QDepthMask;
+				if (first) _firstMaskMat = m;
+				else _depthMaskMat = Own(m);
+			}
+			return MakeQuad(name, localPos, size, m);
+		}
+
 		private Mesh OwnWindow(Mesh m)
 		{
 			if (m != null) _ownedWindow.Add(m);
@@ -211,14 +376,16 @@ namespace StashBoard
 		// ---------- parts: button bodies, quads, frames, screen shading, screws ----------
 
 		/// <summary>Button body: rounded, lighter rim at the top fading darker toward the bottom (a slight bevel). Unit size, scaled by the object.</summary>
-		private Mesh ButtonMesh(Vector2 size)
+		/// <param name="square">square corners (a pouch window's bar: buttons side by side with no gaps)</param>
+		/// <param name="flat">the board's own since a45: one tone, a thin rim</param>
+		private Mesh ButtonMesh(Vector2 size, bool square = false, bool flat = false)
 		{
-			long key = ((long)Mathf.RoundToInt(size.x * 100000f) << 32) ^ Mathf.RoundToInt(size.y * 100000f);
+			long key = ((long)Mathf.RoundToInt(size.x * 100000f) << 32) ^ Mathf.RoundToInt(size.y * 100000f) ^ (square ? 1L << 62 : 0L) ^ (flat ? 1L << 61 : 0L);
 			Mesh m;
 			if (_buttonMeshes.TryGetValue(key, out m) && m != null) return m;
 			float w = Mathf.Max(size.x, 1e-5f), h = Mathf.Max(size.y, 1e-5f);
-			float r = Mathf.Min(w, h) * 0.18f;
-			float lw = Mathf.Min(0.0024f * _ui, Mathf.Min(w, h) * 0.08f);
+			float r = square ? 0f : Mathf.Min(w, h) * (flat ? 0.08f : 0.18f);
+			float lw = Mathf.Min((flat ? 0.0014f : 0.0024f) * _ui, Mathf.Min(w, h) * 0.08f);
 			List<Vector3> v = new List<Vector3>();
 			List<Color> c = new List<Color>();
 			List<int> t = new List<int>();
@@ -228,7 +395,7 @@ namespace StashBoard
 			for (int i = 0; i < v.Count; i++)
 			{
 				float k = Mathf.Clamp01((v[i].y + h / 2f) / h);
-				float g = i < rim ? Mathf.Lerp(0.60f, 0.86f, k) : Mathf.Lerp(0.48f, 1f, k * k);
+				float g = flat ? (i < rim ? 0.70f : 1f) : i < rim ? Mathf.Lerp(0.60f, 0.86f, k) : Mathf.Lerp(0.48f, 1f, k * k);
 				c[i] = new Color(g, g, g, 1f);
 				v[i] = new Vector3(v[i].x / w, v[i].y / h, 0f);
 			}
@@ -239,14 +406,14 @@ namespace StashBoard
 			return m;
 		}
 
-		private GameObject MakeButtonBody(string name, Vector3 localPos, Vector2 size, Material mat)
+		private GameObject MakeButtonBody(string name, Vector3 localPos, Vector2 size, Material mat, bool flat = false)
 		{
 			GameObject q = new GameObject(name);
 			q.transform.SetParent(transform, false);
 			q.transform.localPosition = localPos;
 			q.transform.localRotation = Quaternion.identity;
 			q.transform.localScale = new Vector3(size.x, size.y, 1f);
-			q.AddComponent<MeshFilter>().sharedMesh = ButtonMesh(size);
+			q.AddComponent<MeshFilter>().sharedMesh = ButtonMesh(size, false, flat);
 			MeshRenderer mr = q.AddComponent<MeshRenderer>();
 			mr.sharedMaterial = mat;
 			mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -327,10 +494,10 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// Recessed-screen look for a screen area: darker edges, a faint glare at the top, corner marks in the accent color.
-		/// extra: optional extra parts (lines, marks) added to the same mesh.
+		/// Recessed-screen look for a screen area: darker edges (up to a44 also a glare over the top half, which washed out
+		/// the cards' colors, and corner marks). extra: optional extra parts (lines, marks) added to the same mesh.
 		/// </summary>
-		private GameObject BuildScreenFx(string name, Transform parent, float x0, float y0, float x1, float y1, float corner, Action<List<Vector3>, List<Color>, List<int>> extra)
+		private GameObject BuildScreenFx(string name, Transform parent, float x0, float y0, float x1, float y1, Action<List<Vector3>, List<Color>, List<int>> extra)
 		{
 			float u = _ui;
 			float w = x1 - x0, h = y1 - y0;
@@ -343,18 +510,6 @@ namespace StashBoard
 			AddQuad(v, c, t, x0, y0, x1, y0 + d * 0.6f, clear, clear, dark, dark);
 			AddQuad(v, c, t, x0, y0, x0 + d * 0.8f, y1, dark, clear, clear, dark);
 			AddQuad(v, c, t, x1 - d * 0.8f, y0, x1, y1, clear, dark, dark, clear);
-			Color glare = new Color(1f, 1f, 1f, 0.035f), glare0 = new Color(1f, 1f, 1f, 0f);
-			AddQuad(v, c, t, x0, y1 - h * 0.45f, x1, y1, glare, glare, glare0, glare0);
-			if (corner > 0f)
-			{
-				Color ac = new Color(_pal.Accent.r, _pal.Accent.g, _pal.Accent.b, 0.85f);
-				float L = Mathf.Min(corner, Mathf.Min(w, h) * 0.2f), th = 0.0028f * u, inset = 0.004f * u;
-				float l0 = x0 + inset, r0 = x1 - inset, b0 = y0 + inset, t0 = y1 - inset;
-				AddQuad(v, c, t, l0, t0 - th, l0 + L, t0, ac, ac, ac, ac); AddQuad(v, c, t, l0, t0 - L, l0 + th, t0 - th, ac, ac, ac, ac);
-				AddQuad(v, c, t, r0 - L, t0 - th, r0, t0, ac, ac, ac, ac); AddQuad(v, c, t, r0 - th, t0 - L, r0, t0 - th, ac, ac, ac, ac);
-				AddQuad(v, c, t, l0, b0, l0 + L, b0 + th, ac, ac, ac, ac); AddQuad(v, c, t, l0, b0 + th, l0 + th, b0 + L, ac, ac, ac, ac);
-				AddQuad(v, c, t, r0 - L, b0, r0, b0 + th, ac, ac, ac, ac); AddQuad(v, c, t, r0 - th, b0 + th, r0, b0 + L, ac, ac, ac, ac);
-			}
 			if (extra != null) extra(v, c, t);
 			Mesh m = Own(new Mesh());
 			m.name = "StashBoardScreenFx";
@@ -536,28 +691,6 @@ namespace StashBoard
 			Mesh m = new Mesh();
 			ApplyMesh(m, v, c, t);
 			return m;
-		}
-
-		/// <summary>A circle (in a unit square, scaled by the button), shaded like the other buttons.</summary>
-		private Mesh RoundButtonMesh()
-		{
-			if (_roundButtonMesh != null) return _roundButtonMesh;
-			List<Vector3> v = new List<Vector3>();
-			List<Color> c = new List<Color>();
-			List<int> t = new List<int>();
-			AddRoundRect(v, c, t, Vector2.zero, 1f, 1f, 0.4999f, Color.white, Color.white, true, 0f, Color.clear, 10);
-			int rim = v.Count;
-			AddRoundRect(v, c, t, Vector2.zero, 1f, 1f, 0.4999f, Color.clear, Color.clear, false, 0.07f, Color.white, 10);
-			for (int i = 0; i < v.Count; i++)
-			{
-				float k = Mathf.Clamp01(v[i].y + 0.5f);
-				float g = i < rim ? Mathf.Lerp(0.60f, 0.86f, k) : Mathf.Lerp(0.48f, 1f, k * k);
-				c[i] = new Color(g, g, g, 1f);
-			}
-			_roundButtonMesh = Own(new Mesh());
-			_roundButtonMesh.name = "StashBoardRoundButton";
-			ApplyMesh(_roundButtonMesh, v, c, t);
-			return _roundButtonMesh;
 		}
 	}
 }

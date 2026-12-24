@@ -79,17 +79,25 @@ namespace StashBoard
 			Board other = HolderElsewhere(e);
 			if (other == null)
 			{
+				if (BusyLoading(e, hand)) return;
+				if (!_later.Contains(e.Id) && WarnMemory(e, hand))
+				{
+					UpdateCardStates(); // "Press again" at once
+					return;
+				}
+				_later.Remove(e.Id);
 				_opened.Add(e.Id);
 				StartCoroutine(LoadOnDemand(e, hand));
+				UpdateCardStates();
 				return;
 			}
 			Displayed d;
 			bool there = other._displayed.TryGetValue(e.Id, out d);
 			if (there && InHand(d)) return; // taken from there at this moment
-			_opened.Add(e.Id);
 			Buzz(hand, 2);
 			if (BringHere(e))
 			{
+				_opened.Add(e.Id);
 				if (hand.Input.GripDown)
 				{
 					_retrieveHand = hand;
@@ -97,11 +105,165 @@ namespace StashBoard
 				}
 				return;
 			}
-			// still loading there, or just shown: dropped there, loaded here
+			if (HolderElsewhere(e) != other) return; // it could not be brought over: loaded again (SyncShared)
+			if (there)
+			{
+				// just shown there: it comes over when its parts are built, in a moment
+				_bringId = e.Id;
+				_bringHand = hand.Input.GripDown ? hand : null;
+				return;
+			}
+			SpawnRequest req = RequestOf(e.Id);
+			if (req != null && req.Owner == other && !req.Abandoned && !req.Vise && req.Taking == null)
+			{
+				StartCoroutine(TakeOver(req, other, hand)); // being made there: it goes on here
+				return;
+			}
+			if (req == null)
+			{
+				if (BusyLoading(e, hand)) return;
+				if (WarnMemory(e, hand))
+				{
+					UpdateCardStates();
+					return;
+				}
+			}
+			// waits for its turn there (or for what a page that was left still makes of it): loaded here instead
+			_opened.Add(e.Id);
 			other.LetGo(e);
 			other.ShowAway(e);
 			StashBoardPlugin.Log.LogInfo(e.DisplayName + ": loaded on this board instead of the other one.");
 			StartCoroutine(LoadOnDemand(e, hand));
+		}
+
+		/// <summary>
+		/// An item another board is loading goes on loading here, with its ring and its count of parts; the other board shows its icon
+		/// (the user, 1.4.0-a103: "with its loading mark"; a100 brought it over only when it was ready). Nothing is loaded twice: the
+		/// request changes hands, and its item comes to its new owner (StartSpawn's delegate). Watched here as LoadOnDemand does.
+		/// </summary>
+		private IEnumerator TakeOver(SpawnRequest req, Board other, FVRViveHand hand)
+		{
+			StashEntry e = req.Entry;
+			int token = _loadToken;
+			req.Owner = this;
+			req.Token = token;
+			if (req.Shim != null && other._pendingShims.Remove(req.Shim)) _pendingShims.Add(req.Shim); // a board that closes reverts its own
+			other.ShowAway(e);
+			_opened.Add(e.Id);
+			_onDemand.Add(e.Id);
+			SetSlot(e, SlotState.Loading);
+			UpdateCardStates(); // its parts read so far, at once
+			StashBoardPlugin.Log.LogInfo(e.DisplayName + ": being loaded on another board, goes on on this one.");
+			float t0 = Time.realtimeSinceStartup;
+			long m0 = Perf.Now();
+			List<SpawnRequest> running = new List<SpawnRequest> { req };
+			while (Reap(running) > 0)
+			{
+				yield return null;
+				if (token != _loadToken) { Abandon(running); _onDemand.Remove(e.Id); yield break; }
+			}
+			_onDemand.Remove(e.Id);
+			if (token != _loadToken || req.Abandoned) yield break;
+			Budget.Add(t0, m0);
+			Displayed d;
+			if (req.Owner != this || !hand.Input.GripPressed || hand.CurrentInteractable != null || !_displayed.TryGetValue(e.Id, out d) || d.Obj == null) yield break;
+			_retrieveHand = hand;
+			_retrieveEntry = e;
+		}
+
+		private string _bringId;        // comes over from the other board as soon as it is ready there (one: the last pressed)
+		private FVRViveHand _bringHand; // into this hand, if it still holds the grip then
+
+		private void BringWhenReady()
+		{
+			if (_bringId == null) return;
+			StashEntry e = _pageRef.Entries.Find(x => x.Id == _bringId);
+			if (e == null || !_away.Contains(e.Id) || HolderElsewhere(e) == null)
+			{
+				_bringId = null; // gone, or no board has it any more: SyncShared loads it
+				return;
+			}
+			if (!BringHere(e)) return;
+			_bringId = null;
+			_opened.Add(e.Id);
+			if (_bringHand == null || !_bringHand.Input.GripPressed || _bringHand.CurrentInteractable != null) return;
+			_retrieveHand = _bringHand;
+			_retrieveEntry = e;
+		}
+
+		private long MemoryNeed(StashEntry e)
+		{
+			long hb;
+			return (_heavyBytes.TryGetValue(e.Id, out hb) ? hb : e.ItemKB * 1024L) + OptimizerParts.MemoryFor(e);
+		}
+
+		private const long KeepFree = 3L * Perf.OneGB; // below this after loading, the first press only says so
+		private static string _warnedFor; // the entry it was said for: pressed again soon, it is loaded
+		private static float _warnedUntil;
+		private static string _warnedText, _warnedFlash;
+
+		/// <summary>
+		/// The next press only asks again: anything else done on a board meanwhile (another page, another item, a button) ends it (the
+		/// user, 1.4.0-a96; until then only the 15 s did), and the message that said so goes.
+		/// </summary>
+		private static void ForgetAsked()
+		{
+			_warnedFor = null;
+			foreach (Board b in All)
+			{
+				if (b == null) continue;
+				if (_warnedFlash != null && b._flashText == _warnedFlash) b._flashUntil = 0f;
+				b._laterAt = 0f; // its card at once
+			}
+			_warnedFlash = null;
+		}
+
+		/// <summary>The top display's left side says it already, for the item pointed at (here or on a small view): not at the right too (the user, a100).</summary>
+		private bool WarningAtLeft()
+		{
+			if (_warnedFlash == null || _flashText != _warnedFlash || _trashMode) return false;
+			if (WarnedPointed()) return true;
+			for (int k = 0; k < MiniKids; k++)
+			{
+				Board m = MiniKid(k);
+				if (m != null && m.WarnedPointed()) return true;
+			}
+			return false;
+		}
+
+		private bool WarnedPointed()
+		{
+			return PointingAtItem() && AskedAgain(_tooltipEntry.Id) && _iconEntries.Contains(_tooltipEntry.Id) && !_away.Contains(_tooltipEntry.Id) && !_later.Contains(_tooltipEntry.Id);
+		}
+
+		/// <summary>It was pressed once and said to need more memory than is good: the next press loads it.</summary>
+		private static bool AskedAgain(string id) { return _warnedFor == id && Time.unscaledTime < _warnedUntil; }
+
+		/// <summary>
+		/// The PC would have little memory left with this item (at 0 the game crashes: 2026-12-24, one gun's 18 GB of parts, then an
+		/// 0.8 GB one with 0.6 GB left): said instead of loading it. The same icon pressed again within 15 s loads it.
+		/// </summary>
+		private bool WarnMemory(StashEntry e, FVRViveHand hand)
+		{
+			long need = MemoryNeed(e);
+			if (!Perf.Low(need + KeepFree)) return false; // (also when the PC's memory is unknown)
+			string left = AboutMB(Perf.CommitFree());
+			bool again = AskedAgain(e.Id);
+			StashBoardPlugin.Log.LogInfo("Memory: " + e.DisplayName + " needs about " + AboutMB(need) + ", " + left + " left" + (again ? "; loaded, as it was pressed again." : "; asked to press again."));
+			if (again)
+			{
+				ForgetAsked();
+				return false;
+			}
+			_warnedFor = e.Id;
+			_warnedUntil = Time.unscaledTime + 15f;
+			Buzz(hand, 2);
+			_warnedText = L("Press again to load it.  It needs about " + AboutMB(need) + ", and the PC has " + left + " of memory left: the game may crash.",
+				"もう一度押すと読み込みます。約 " + AboutMB(need) + " 必要で、PC のメモリの残りは " + left + " です。ゲームが落ちるおそれがあります。");
+			_warnedFlash = L("Not loaded yet: it needs about " + AboutMB(need) + ", and the PC has " + left + " of memory left. The game may crash. Press again to load it.",
+				"まだ読み込んでいません。約 " + AboutMB(need) + " 必要ですが、PC のメモリの残りは " + left + " です。ゲームが落ちるおそれがあります。もう一度押すと読み込みます。");
+			Flash(_warnedFlash, 6f);
+			return true;
 		}
 
 		/// <summary>The item another board shows comes to this one as it is. False if it cannot (not there, not settled, in a hand).</summary>
@@ -150,7 +312,7 @@ namespace StashBoard
 				n.BaseParts = d.BaseParts;
 				n.BaseProxies = d.BaseProxies;
 				n.SizeRead = d.SizeRead;
-				n.FitChecked = d.FitChecked && e.SizeRev >= SizeRules.RulesRevision;
+				n.FitChecked = d.FitChecked && !SizeRules.IsOld(e);
 				foreach (BoardPointable p in d.Pointables)
 				{
 					if (p == null) continue;
@@ -262,6 +424,7 @@ namespace StashBoard
 			bool shared = SharerOf(_pageRef, this) != null;
 			if (!shared && !_syncDue && _away.Count == 0) return;
 			_syncDue = shared; // once more after the last of them left
+			BringWhenReady();
 			SyncShared();
 		}
 
@@ -385,28 +548,25 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// Another board moved, deleted or renamed sets. The OPTIONS window's chosen sets (SET OPTIONS, MANAGE SETS) and the set
+		/// Another board moved, deleted or renamed sets. The OPTIONS window's chosen set (SETS) and the set
 		/// lists pick by place in the list: they are found again, and the open window and list are drawn again. Before 1.3.2-a22
 		/// they kept their places, so a button acted on whichever set had come to that place (or failed when the list got shorter).
 		/// </summary>
 		private void KeepChosenSets(List<StashGroup> before)
 		{
-			int size = PlaceNow(before, _sizeSel);
-			if (size != _sizeSel)
-			{
-				_sizeSel = size >= 0 ? size : _groupIndex;
-				if (size < 0) LoadSizeEdit(); // the numbers being changed were for the deleted set
-			}
+			_slideRow = null; // a slider being moved was for the set at its old place
 			int set = PlaceNow(before, _setSel);
 			if (set != _setSel)
 			{
-				if (set < 0)
+				bool gone = set < 0;
+				if (gone)
 				{
 					set = Mathf.Clamp(_setSel, 0, Data.Groups.Count - 1); // deleted: the one now at its place, as on this board
 					_kbOpen = false; // it was being renamed
 				}
 				_setSel = set;
-				_setPage = set / SetRowsVisible;
+				_setPage = set / ManageRows;
+				if (gone) LoadSizeEdit(); // the numbers being changed were for the deleted set
 			}
 			if (_dropdownOpen && _ddNames == null) // a set list: its rows pick by place
 			{

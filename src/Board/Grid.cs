@@ -17,9 +17,56 @@ namespace StashBoard
 	{
 		// ---------- cells ----------
 
+		// A bag's compartments are drawn apart from each other (Bags.cs, BagDef.Shifts): per compartment of the layout, where its
+		// cells are drawn minus where they are on the grid (cells). Null: drawn as on the grid (every other board).
+		// _bw / _bh are then the drawn panel's size, not the grid's.
+		private Vector2[] _secShift;
+
+		/// <summary>Where the cell is drawn minus where it is on the grid (cells): its compartment's shift.</summary>
+		private Vector2 ShiftAt(int x, int y)
+		{
+			if (_secShift == null) return Vector2.zero;
+			int i = _layout.SectionOf(x, y);
+			return i >= 0 && i < _secShift.Length ? _secShift[i] : Vector2.zero;
+		}
+
 		private Vector2 FootprintCenter(int x, int y, int w, int h)
 		{
-			return new Vector2(-_bw / 2f + (x + w / 2f) * _cs, _bh / 2f - (y + h / 2f) * _cs);
+			Vector2 s = ShiftAt(x, y);
+			return new Vector2(-_bw / 2f + (x + s.x + w / 2f) * _cs, _bh / 2f - (y + s.y + h / 2f) * _cs);
+		}
+
+		/// <summary>
+		/// A board-local point as a place on the grid (cells, fractions kept). With compartments drawn apart: in the compartment
+		/// drawn there (false between them), or with nearest, the nearest one (the point is moved into it). section: its index, -1
+		/// without such compartments.
+		/// </summary>
+		private bool GridPoint(Vector3 lp, bool nearest, out float col, out float row, out int section)
+		{
+			col = (lp.x + _bw / 2f) / _cs;
+			row = (_bh / 2f - lp.y) / _cs;
+			section = -1;
+			if (_secShift == null || _layout.Sections == null) return true;
+			float best = float.MaxValue;
+			for (int i = 0; i < _layout.Sections.Count && i < _secShift.Length; i++)
+			{
+				CellRect s = _layout.Sections[i];
+				float x0 = s.X + _secShift[i].x, y0 = s.Y + _secShift[i].y;
+				float dx = Mathf.Max(0f, Mathf.Max(x0 - col, col - (x0 + s.W)));
+				float dy = Mathf.Max(0f, Mathf.Max(y0 - row, row - (y0 + s.H)));
+				float d = dx * dx + dy * dy;
+				if (d < best) { best = d; section = i; }
+			}
+			if (section < 0 || (!nearest && best > 0f)) { section = -1; return false; }
+			CellRect r = _layout.Sections[section];
+			col -= _secShift[section].x;
+			row -= _secShift[section].y;
+			if (nearest)
+			{
+				col = Mathf.Clamp(col, r.X, r.X + r.W - 0.001f);
+				row = Mathf.Clamp(row, r.Y, r.Y + r.H - 0.001f);
+			}
+			return true;
 		}
 
 		/// <summary>A w x h place on the page shown is free (PageLayout.IsFree: on the grid, in one compartment, on no item).</summary>
@@ -30,8 +77,9 @@ namespace StashBoard
 
 		private StashEntry EntryAt(Vector3 lp)
 		{
-			float col = (lp.x + _bw / 2f) / _cs;
-			float row = (_bh / 2f - lp.y) / _cs;
+			float col, row;
+			int sec;
+			if (!GridPoint(lp, false, out col, out row, out sec)) return null;
 			foreach (StashEntry e in Page.Entries)
 				if (col >= e.X && col < e.X + e.W && row >= e.Y && row < e.Y + e.H) return e;
 			return null;
@@ -60,14 +108,18 @@ namespace StashBoard
 
 		private bool IsFreeExcept(int x, int y, int w, int h, StashEntry except)
 		{
+			if (InPouchSlot(x, y)) return false; // an item made bigger or smaller never moves into a bag's pouch slot
 			return _layout.IsFree(Page, x, y, w, h, except);
 		}
 
 		/// <summary>The cell under a board-local point (clamped to the grid).</summary>
 		private void CellAt(Vector3 lp, out int x, out int y)
 		{
-			x = Mathf.Clamp(Mathf.FloorToInt((lp.x + _bw / 2f) / _cs), 0, _cols - 1);
-			y = Mathf.Clamp(Mathf.FloorToInt((_bh / 2f - lp.y) / _cs), 0, _rows - 1);
+			float col, row;
+			int sec;
+			GridPoint(lp, true, out col, out row, out sec);
+			x = Mathf.Clamp(Mathf.FloorToInt(col), 0, _cols - 1);
+			y = Mathf.Clamp(Mathf.FloorToInt(row), 0, _rows - 1);
 		}
 
 		private StashEntry EntryAtCell(int x, int y)
@@ -345,14 +397,30 @@ namespace StashBoard
 			sz = Mathf.Abs(m.m20) * s.x + Mathf.Abs(m.m21) * s.y + Mathf.Abs(m.m22) * s.z;
 		}
 
-		/// <summary>What the footprint is measured from: the item, or for a stack of rounds the single round.</summary>
+		/// <summary>What the footprint is measured from: the item, for a stack of rounds the single round, for a backpack its body.</summary>
 		private static Bounds SizeBounds(FVRPhysicalObject o, Bounds full)
 		{
 			FVRFireArmRound r = o as FVRFireArmRound;
+			if (r == null && SizedByBody(o)) return BagShape.Size(o, o.ObjectWrapper.ItemID, full);
 			if (r == null || r.ProxyRounds == null || r.ProxyRounds.Count == 0) return full;
 			HashSet<GameObject> skip = new HashSet<GameObject>();
 			foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds) if (p != null && p.GO != null) skip.Add(p.GO);
 			return ComputeLocalBounds(r.transform, skip);
+		}
+
+		/// <summary>A backpack whose definition does not say its cells: sized and centered by its body, without the straps.</summary>
+		private static bool SizedByBody(FVRPhysicalObject o)
+		{
+			string id = o != null && o.ObjectWrapper != null ? o.ObjectWrapper.ItemID : null;
+			if (id == null || !SizeRules.IsBag(id, o.ObjectWrapper)) return false;
+			BagDef def = Bags.DefOfId(id);
+			return def == null || (!def.Pouch && def.StashW <= 0);
+		}
+
+		/// <summary>What comes to the middle of the item's cells (in its own axes): a backpack's body, for the others the middle of all of it.</summary>
+		private static Vector3 MiddleOf(FVRPhysicalObject o, Bounds full)
+		{
+			return SizedByBody(o) ? BagShape.Size(o, o.ObjectWrapper.ItemID, full).center : full.center;
 		}
 
 		private static int MagCapacity(FVRPhysicalObject o)
@@ -364,14 +432,14 @@ namespace StashBoard
 			return cap;
 		}
 
-		/// <summary>
-		/// Cells for an item placed with rotation rot: always its size with the thinnest side toward you
-		/// (so turning it does not change the footprint), the long side along whichever board axis the item is longer on.
-		/// </summary>
 		// A size this close (meters) to where the cell count changes keeps the footprint it had (moving parts, a hammer,
 		// a slightly different measure after loading do not flip it between 3x1 and 3x2)
 		private const float FootprintHold = 0.008f;
 
+		/// <summary>
+		/// Cells for an item placed with rotation rot: always its size with the thinnest side toward you
+		/// (so turning it does not change the footprint), the long side along whichever board axis the item is longer on.
+		/// </summary>
 		private void Footprint(FVRPhysicalObject o, Bounds sb, Quaternion rot, out int w, out int h, out string src, out float longCm, out float shortCm, out float depth,
 			int keepW = 0, int keepH = 0)
 		{
@@ -418,10 +486,10 @@ namespace StashBoard
 		/// Where the item's pivot goes (board local) and its scale: 1 (real size) whenever it fits inside its card,
 		/// smaller only when it does not (a fixed size from sizes.json, or no room to grow).
 		/// </summary>
-		private void ComputePose(Bounds lb, int x, int y, int w, int h, Quaternion localRot, out Vector3 localPos, out float scale)
+		private void ComputePose(Bounds lb, Vector3 middle, int x, int y, int w, int h, Quaternion localRot, out Vector3 localPos, out float scale)
 		{
 			float front;
-			ComputePose(lb, x, y, w, h, localRot, out localPos, out scale, out front);
+			ComputePose(lb, middle, x, y, w, h, localRot, out localPos, out scale, out front);
 		}
 
 		// Housing depth, and the empty space behind the grid's face (items reaching back are not cut off)
@@ -432,25 +500,40 @@ namespace StashBoard
 		private const float FrameMidZ = 0.001f - 0.014f / 2f, ItemForward = 0.015f;
 
 		/// <summary>frontZ: the item's side toward you (board units).</summary>
-		private void ComputePose(Bounds lb, int x, int y, int w, int h, Quaternion localRot, out Vector3 localPos, out float scale, out float frontZ)
+		private void ComputePose(Bounds lb, Vector3 middle, int x, int y, int w, int h, Quaternion localRot, out Vector3 localPos, out float scale, out float frontZ)
 		{
 			Matrix4x4 m = Matrix4x4.TRS(Vector3.zero, localRot, Vector3.one);
 			Vector3 s = lb.size;
 			float sz = Mathf.Abs(m.m20) * s.x + Mathf.Abs(m.m21) * s.y + Mathf.Abs(m.m22) * s.z; // depth
 			scale = 1f; // full size, even if it reaches past its cells
 			float cz = FrameMidZ - ItemForward; // may reach behind the cards: the well is there for that
-			if (_rules.ShrinkToFit)
+			if (_rules.ShrinkToFit || InPouchSlot(x, y))
 			{
-				// the AMMO tab's slot: as big as on the board's grid, smaller if it would not fit; in front of the panel
+				// the AMMO tab's slot, a bag's pouch slot: as big as on the board's grid, smaller if it would not fit; the AMMO slot in
+				// front of the panel
 				float ex = Mathf.Abs(m.m00) * s.x + Mathf.Abs(m.m01) * s.y + Mathf.Abs(m.m02) * s.z;
 				float ey = Mathf.Abs(m.m10) * s.x + Mathf.Abs(m.m11) * s.y + Mathf.Abs(m.m12) * s.z;
-				float room = _cs * 0.90f;
+				float room = Mathf.Min(w, h) * _cs * 0.90f;
 				scale = Mathf.Min(_miniParent != null ? _miniParent._scale / Mathf.Max(0.01f, _scale) : 1f, Mathf.Min(room / Mathf.Max(0.001f, ex), room / Mathf.Max(0.001f, ey)));
-				cz = Mathf.Min(cz, -sz * scale * 0.5f - 0.004f);
+				if (_rules.ShrinkToFit) cz = Mathf.Min(cz, -sz * scale * 0.5f - 0.004f); // a bag's pouch slot: centered as in the compartments (the user, a20)
+			}
+			else if (_rules.InFront) cz = Mathf.Min(cz, -sz * scale * 0.5f - 0.004f); // a bag's panel: not into the bag
+			if (_rules.FrontMax > 0f)
+			{
+				// a bag's panel: not into its pouch windows, shown or not (the user, a22)
+				float lim = -_rules.FrontMax / Mathf.Max(0.001f, _scale), f = cz - sz * scale * 0.5f;
+				if (f < lim) cz += lim - f;
 			}
 			Vector2 c = FootprintCenter(x, y, w, h);
 			Vector3 desiredCenter = new Vector3(c.x, c.y, cz);
 			localPos = desiredCenter - localRot * (lb.center * scale);
+			if (scale == 1f)
+			{
+				// a backpack's body in the middle of the cells, whatever way its straps hang (MiddleOf); its depth stays by all of it
+				Vector3 off = localRot * (lb.center - middle);
+				localPos.x += off.x;
+				localPos.y += off.y;
+			}
 			frontZ = desiredCenter.z - sz * scale * 0.5f;
 		}
 

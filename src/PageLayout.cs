@@ -21,7 +21,7 @@ namespace StashBoard
 	}
 
 	/// <summary>
-	/// Where items may lie on a page: its grid (Cols x Rows), and for a bag (planned for 1.3.3) its compartments (Sections): an
+	/// Where items may lie on a page: its grid (Cols x Rows), and for a bag (1.4.0, see Bags.cs) its compartments (Sections): an
 	/// item lies inside one compartment, never across a divider, and cells outside every compartment are not used. Without
 	/// sections the whole grid is one compartment, as on a set's pages and the AMMO tab's slot.
 	/// Every "is this place free" check goes through IsFree: the board's grid (Grid.cs) and the AMMO tab putting rounds into a
@@ -47,6 +47,18 @@ namespace StashBoard
 			foreach (CellRect s in Sections)
 				if (s != null && x >= s.X && y >= s.Y && x + w <= s.X + s.W && y + h <= s.Y + s.H) return true;
 			return false;
+		}
+
+		/// <summary>The compartment the cell is in (its index in Sections); -1: in none, or the page has none.</summary>
+		public int SectionOf(int x, int y)
+		{
+			if (Sections == null) return -1;
+			for (int i = 0; i < Sections.Count; i++)
+			{
+				CellRect s = Sections[i];
+				if (s != null && x >= s.X && y >= s.Y && x < s.X + s.W && y < s.Y + s.H) return i;
+			}
+			return -1;
 		}
 
 		/// <summary>A cell items can use (in a compartment).</summary>

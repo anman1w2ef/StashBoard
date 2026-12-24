@@ -31,16 +31,34 @@ namespace StashBoard
 				+ " (parent " + (o.transform.parent != null ? o.transform.parent.name : "none") + ", kinematic " + (o.RootRigidbody != null && o.RootRigidbody.isKinematic) + ").");
 		}
 
+		// The size of what each hand holds, measured again every 15 frames, once for all open boards (until a104 each board did)
+		private static readonly FVRPhysicalObject[] _heldObj = new FVRPhysicalObject[2];
+		private static readonly Bounds[] _heldBounds = new Bounds[2];
+		private static readonly int[] _heldFrame = new int[2];
+
+		private static Bounds HeldBounds(FVRPhysicalObject o)
+		{
+			int i = ReferenceEquals(_heldObj[0], o) ? 0 : ReferenceEquals(_heldObj[1], o) ? 1 : _heldFrame[0] <= _heldFrame[1] ? 0 : 1; // else: the older one's place
+			if (!ReferenceEquals(_heldObj[i], o) || Time.frameCount - _heldFrame[i] >= 15)
+			{
+				_heldObj[i] = o;
+				_heldFrame[i] = Time.frameCount;
+				_heldBounds[i] = ComputeLocalBounds(o.transform);
+			}
+			return _heldBounds[i];
+		}
+
 		private string UpdateGhost(HandState hs, FVRViveHand hand, FVRPhysicalObject o)
 		{
 			hs.OverBin = false;
 			hs.OverAmmo = false;
+			hs.AmmoNear = false;
 			hs.MergeTarget = null;
-			if (o == null || IsShownAnywhere(o))
+			if (o == null || IsShownAnywhere(o) || (_bag != null && o == _bag.Obj)) // a bag's panel: not the bag itself
 			{
 				// Rebuilt on the next grab, so attachment changes are picked up.
 				if (hs.GhostRoot != null) DestroyGhost(hs);
-				if (o != null) NoGhostWhy(o, hand, "it counts as an item shown on a board");
+				if (o != null && (_bag == null || o != _bag.Obj)) NoGhostWhy(o, hand, "it counts as an item shown on a board");
 				return null;
 			}
 			if (_modal != ModalKind.None)
@@ -49,7 +67,7 @@ namespace StashBoard
 				return null;
 			}
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
-			string heldName = o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name;
+			string heldName = NameOf(o);
 
 			// The hand at the trash bin: let go = delete
 			if (HandAtBin(lp))
@@ -61,16 +79,23 @@ namespace StashBoard
 				return null;
 			}
 
-			// Rounds in front of the AMMO tab: let go = into its set
+			// Rounds in front of the AMMO tab (or a bag's speedloader panel): let go = into its set (the bag)
 			FVRFireArmRound live = o as FVRFireArmRound;
 			if (live != null && live.IsSpent) live = null;
-			if (live != null && HandAtAmmo(lp))
+			bool atAmmo = HandAtAmmo(lp);
+			hs.AmmoNear = atAmmo && live == null;
+			if (live != null && atAmmo)
 			{
 				HideGhost(hs);
 				if (hs.GhostFor != o) { DestroyGhost(hs); hs.GhostFor = o; }
 				hs.OverAmmo = true;
-				hs.HeadTitle = "STORE ROUNDS";
-				hs.HeadSub = AmmoDropText(RoundsGoTo());
+				hs.HeadTitle = L("STORE ROUNDS", "弾をしまう");
+				hs.HeadSub = AmmoDropText(_ammoBag != null && _ammoGroup != null ? _ammoGroup : RoundsGoTo()); // (a bag's: not looked for every frame, only its name counts)
+				return null;
+			}
+			if (_rules.NoPlaces)
+			{
+				HideGhost(hs);
 				return null;
 			}
 
@@ -87,29 +112,27 @@ namespace StashBoard
 			// The item counts as over the grid when any part of it is at the board's face (a muzzle pushed in works);
 			// it goes where that part is (the middle of what is at the face, seen straight on the board).
 			// The side panel's small page view is a board of its own, judged the same way: it takes the item when that middle is over it.
-			if (lp.z * _scale < -2.0f || lp.z * _scale > 1.0f)
+			float beside = Mathf.Max(Mathf.Abs(lp.x) - _bw / 2f, Mathf.Abs(lp.y) - _bh / 2f) * _scale;
+			if (lp.z * _scale < -2.0f || lp.z * _scale > 1.0f || beside > 2.0f) // no item reaches that far from the hand
 			{
 				HideGhost(hs);
 				return null;
 			}
 			Bounds mb;
 			if (hs.GhostFor == o && hs.GhostRoot != null) mb = hs.GhostBounds;
-			else
-			{
-				if (hs.MeasuredFor != o || Time.frameCount % 15 == 0)
-				{
-					hs.MeasuredFor = o;
-					hs.MeasuredBounds = ComputeLocalBounds(o.transform);
-				}
-				mb = hs.MeasuredBounds;
-			}
+			else mb = HeldBounds(o);
 
 			Vector3 itemMid;
-			if (!IsMini && _miniBoard != null && !_miniBoard._closing && _miniBoard.ItemAtGridNow(o, mb, out itemMid))
-			{
-				HideGhost(hs);
-				return null;
-			}
+			if (!IsMini)
+				for (int k = 0; k < MiniKids; k++)
+				{
+					Board m = MiniKid(k);
+					if (m != null && m.ItemAtGridNow(o, mb, out itemMid))
+					{
+						HideGhost(hs);
+						return null;
+					}
+				}
 			if (!ItemAtGridNow(o, mb, out itemMid))
 			{
 				HideGhost(hs);
@@ -121,7 +144,7 @@ namespace StashBoard
 			else if (Time.frameCount % 15 == 0)
 			{
 				// Stock folded / attachment changed while holding: measure and redraw the ghost
-				Bounds nb = ComputeLocalBounds(o.transform);
+				Bounds nb = HeldBounds(o);
 				if ((nb.size - hs.GhostBounds.size).magnitude > 0.01f) BuildGhost(hs, o);
 			}
 
@@ -137,12 +160,7 @@ namespace StashBoard
 					FVRFireArmRound tr = td.Obj as FVRFireArmRound;
 					if (tr != null && CanMergeInto(te, tr, heldRound, out mergeWhy))
 					{
-						ShowMergeGhost(hs, te);
-						hs.MergeTarget = te;
-						hs.HeadTitle = "ADD TO STACK";
-						int a = DataCount(te), b = ItemState.StackCount(heldRound), mx = SlotMaxRounds(tr);
-						int over = Mathf.Max(0, a + b - mx);
-						hs.HeadSub = heldName + ":  " + a + " + " + b + " -> " + Mathf.Min(mx, a + b) + " / " + mx + (over > 0 ? "   " + L("(" + over + " fall out)", "（" + over + " 発あふれます）") : "");
+						SetMergeTarget(hs, te, tr, heldRound, heldName);
 						return null;
 					}
 				}
@@ -179,14 +197,66 @@ namespace StashBoard
 				if (_rules.OneCell) w = h = 1;
 			}
 
-			float col = (itemMid.x + _bw / 2f) / _cs;
-			float row = (_bh / 2f - itemMid.y) / _cs;
+			float col, row;
+			int sec;
+			GridPoint(itemMid, true, out col, out row, out sec);
 			int x = Mathf.Clamp(Mathf.RoundToInt(col - w / 2f), 0, Mathf.Max(0, _cols - w));
 			int y = Mathf.Clamp(Mathf.RoundToInt(row - h / 2f), 0, Mathf.Max(0, _rows - h));
+			if (sec >= 0)
+			{
+				// a bag's compartment drawn apart: stay inside the one the item is over (if it fits there)
+				CellRect r = _layout.Sections[sec];
+				if (w <= r.W) x = Mathf.Clamp(x, r.X, r.X + r.W - w);
+				if (h <= r.H) y = Mathf.Clamp(y, r.Y, r.Y + r.H - h);
+			}
+			if (_rules.PouchSlotsFrom >= 0 && _rules.PouchRefuses != null && _rules.PouchRefuses(o) == null)
+			{
+				// a pouch near a pouch slot (not over a compartment): into the slot, which is small (the user, a28: hard to hit)
+				int ps = PouchSlotNear(itemMid);
+				if (ps < 0) ps = PouchSlotNear(transform.InverseTransformPoint(HandPoint(hand)));
+				if (ps >= 0) sec = ps;
+			}
+			int pouchSec = IsPouchSlot(sec) ? sec : _layout.SectionOf(x, y);
+			if (IsPouchSlot(pouchSec))
+			{
+				// a bag's pouch slot: the pouch takes the whole slot, whatever its size (shown smaller), BagPanel.cs
+				CellRect r = _layout.Sections[pouchSec];
+				x = r.X; y = r.Y; w = r.W; h = r.H;
+				Quaternion pq;
+				if (o.ObjectWrapper != null && PouchFacing(o.ObjectWrapper.ItemID, out pq)) lr = pq;
+			}
+
+			// a round just off a stack it can join: the place there overlaps the stack (it showed red for a moment, the user, a30)
+			if (heldRound != null && mergeWhy == null && hs.StorableReason == null && !IsFree(x, y, w, h))
+			{
+				StashEntry near = null;
+				FVRFireArmRound nearR = null;
+				float nd = float.MaxValue;
+				foreach (StashEntry pe in Page.Entries)
+				{
+					if (pe == null || !PageLayout.Overlap(x, y, w, h, pe.X, pe.Y, pe.W, pe.H)) continue;
+					Displayed pd;
+					FVRFireArmRound pr = ShownHereOrThere(pe, out pd) ? pd.Obj as FVRFireArmRound : null;
+					string why2;
+					if (pr == null || !CanMergeInto(pe, pr, heldRound, out why2)) continue;
+					float d = (new Vector2(itemMid.x, itemMid.y) - FootprintCenter(pe.X, pe.Y, pe.W, pe.H)).sqrMagnitude;
+					if (d < nd)
+					{
+						nd = d;
+						near = pe;
+						nearR = pr;
+					}
+				}
+				if (near != null)
+				{
+					SetMergeTarget(hs, near, nearR, heldRound, heldName);
+					return null;
+				}
+			}
 
 			string reason = hs.StorableReason;
 			if (reason == null && mergeWhy != null) reason = mergeWhy;
-			if (reason == null && _rules.Refuses != null) reason = _rules.Refuses(o);
+			if (reason == null) reason = RefusesAt(o, x, y);
 			if (reason == null && (w > _cols || h > _rows)) reason = L("Too big for this direction", "この向きでは大きすぎます");
 			if (reason == null && _loading) reason = L("Page is loading...", "ページを読み込み中です...");
 			if (reason == null && !IsFree(x, y, w, h)) reason = _rules.NoRoomText();
@@ -198,7 +268,7 @@ namespace StashBoard
 
 			Vector3 pos;
 			float scale;
-			ComputePose(hs.GhostBounds, x, y, Mathf.Min(w, _cols), Mathf.Min(h, _rows), lr, out pos, out scale);
+			ComputePose(hs.GhostBounds, hs.GhostMiddle, x, y, Mathf.Min(w, _cols), Mathf.Min(h, _rows), lr, out pos, out scale);
 
 			if (!hs.GhostRoot.activeSelf) hs.GhostRoot.SetActive(true);
 			Vector2 c = FootprintCenter(x, y, w, h);
@@ -234,13 +304,19 @@ namespace StashBoard
 				stackMax = Mathf.Max(1, SlotMaxRounds(hr));
 			}
 			if (hs.SubW != w || hs.SubH != h || (object)hs.SubSrc != (object)hs.SizeSource || (object)hs.SubReason != (object)reason
-				|| hs.SubCnt != stackCnt || hs.SubMx != stackMax || hs.HeadSub == null)
+				|| hs.SubLong != hs.LongCm || hs.SubShort != hs.ShortCm || hs.SubCnt != stackCnt || hs.SubMx != stackMax || hs.HeadSub == null)
 			{
-				hs.SubW = w; hs.SubH = h; hs.SubSrc = hs.SizeSource; hs.SubReason = reason; hs.SubCnt = stackCnt; hs.SubMx = stackMax;
-				hs.HeadSub = _rules.LetGoText != null ? reason ?? _rules.LetGoText() : w + " x " + h + "   " + hs.SizeSource + (reason != null ? "   - " + reason : "");
+				hs.SubW = w; hs.SubH = h; hs.SubSrc = hs.SizeSource; hs.SubLong = hs.LongCm; hs.SubShort = hs.ShortCm; hs.SubReason = reason; hs.SubCnt = stackCnt; hs.SubMx = stackMax;
+				hs.HeadSub = _rules.LetGoText != null ? reason ?? _rules.LetGoText() : w + " x " + h + (hs.LongCm > 0f ? "   " + RealSize(hs.LongCm, hs.ShortCm) : "") + (reason != null ? "   - " + reason : ""); // (which rule made it: in the log, LogSize)
 				if (stackCnt > stackMax) hs.HeadSub += "   " + L("(" + stackMax + " fit, " + (stackCnt - stackMax) + " fall out)", "（" + stackMax + " 発入り、" + (stackCnt - stackMax) + " 発あふれます）");
 			}
 			return reason;
+		}
+
+		/// <summary>"870 x 210 mm": an item's size as measured for its cells.</summary>
+		private static string RealSize(float longCm, float shortCm)
+		{
+			return Mathf.RoundToInt(longCm * 10f) + " x " + Mathf.RoundToInt(shortCm * 10f) + " mm";
 		}
 
 		// How close (meters in front of the grid's face) the nearest part of a held item must be: small items must
@@ -318,15 +394,17 @@ namespace StashBoard
 		{
 			DestroyGhost(hs);
 			hs.GhostFor = o;
-			hs.StorableReason = CheckStorable(o);
+			string why;
+			hs.StorableReason = CheckStorable(o, out why);
 			if (hs.StorableReason != null)
 			{
 				string id = o.ObjectWrapper != null ? o.ObjectWrapper.ItemID : o.name;
 				if (_loggedNotStorable.Add(id))
-					StashBoardPlugin.Detail("Not storable: " + (o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name) + " (" + id + "): " + hs.StorableReason);
+					StashBoardPlugin.Detail("Not storable: " + (o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name) + " (" + id + "): " + why + ".");
 			}
 			hs.GhostBounds = ComputeLocalBounds(o.transform);
 			hs.SizeBounds = SizeBounds(o, hs.GhostBounds);
+			hs.GhostMiddle = MiddleOf(o, hs.GhostBounds);
 			Vector3 bs = hs.GhostBounds.size;
 			float length = Mathf.Max(bs.x, Mathf.Max(bs.y, bs.z));
 			int w = 1, h = 1;
@@ -386,7 +464,7 @@ namespace StashBoard
 					g.transform.localPosition = gm.Pos;
 					g.transform.localRotation = gm.Rot;
 					g.transform.localScale = gm.Scale;
-					g.AddComponent<MeshFilter>().sharedMesh = gm.Mesh;
+					g.AddComponent<MeshFilter>().sharedMesh = PlainMesh(hs, gm.Mesh);
 					MeshRenderer r = g.AddComponent<MeshRenderer>();
 					// Same look as the item (its own texture and color), just see-through
 					int n = Mathf.Max(1, Mathf.Max(gm.Materials != null ? gm.Materials.Length : 0, gm.Mesh.subMeshCount));
@@ -416,6 +494,29 @@ namespace StashBoard
 				}
 			}
 			hs.GhostRoot.SetActive(false);
+		}
+
+		/// <summary>
+		/// The ghost's shader multiplies by the mesh's vertex colors, which the item's own shader does not show: a Daniel Defense
+		/// magazine of ModulAR2 has a purple part (seen in the a83 recording). Such a mesh is copied without them.
+		/// </summary>
+		private static Mesh PlainMesh(HandState hs, Mesh m)
+		{
+			try
+			{
+				if (!m.isReadable) return m;
+				Color32[] c = m.colors32;
+				if (c == null || c.Length == 0) return m;
+				bool plain = true;
+				for (int i = 0; i < c.Length && plain; i++) plain = c[i].r == 255 && c[i].g == 255 && c[i].b == 255 && c[i].a == 255;
+				if (plain) return m;
+				for (int i = 0; i < c.Length; i++) c[i] = new Color32(255, 255, 255, 255);
+				Mesh copy = Instantiate(m);
+				copy.colors32 = c;
+				hs.GhostMeshes.Add(copy);
+				return copy;
+			}
+			catch (Exception) { return m; }
 		}
 
 		private static void HideGhost(HandState hs)
@@ -472,6 +573,8 @@ namespace StashBoard
 			if (hs.GhostRoot != null) Destroy(hs.GhostRoot);
 			foreach (Material m in hs.GhostMaterials) if (m != null) Destroy(m);
 			hs.GhostMaterials.Clear();
+			foreach (Mesh m in hs.GhostMeshes) if (m != null) Destroy(m);
+			hs.GhostMeshes.Clear();
 			hs.GhostRoot = null;
 			if (hs.GhostRectMesh != null) Destroy(hs.GhostRectMesh);
 			hs.GhostRect = null;
@@ -481,6 +584,14 @@ namespace StashBoard
 			hs.GhostFor = null;
 			hs.Visible = false;
 			hs.Valid = false;
+		}
+
+		private static void DestroyNextRound(HandState hs)
+		{
+			if (hs.NextRect != null) Destroy(hs.NextRect);
+			if (hs.NextMesh != null) Destroy(hs.NextMesh);
+			hs.NextRect = null;
+			hs.NextMesh = null;
 		}
 	}
 }

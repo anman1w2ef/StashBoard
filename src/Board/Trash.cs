@@ -22,11 +22,13 @@ namespace StashBoard
 			_trashMode = !_trashMode;
 			if (_trashButton != null) _trashButton.Lit = _trashMode;
 			if (_trashFx != null) _trashFx.SetActive(_trashMode);
-			if (_matFrame != null) _matFrame.color = _trashMode ? new Color(0.50f, 0.13f, 0.11f) : _pal.Frame;
 			Flash(_trashMode ? L("TRASH MODE: trigger on an item deletes it" + (PointerAlways ? "" : " (point with B / Y held, or reach it)"), "TRASH MODE：アイテムにトリガーで削除" + (PointerAlways ? "" : "（B / Y で指すか、手を寄せる）")) : L("Trash mode off", "TRASH MODE 解除"));
 		}
 
-		/// <summary>Trash mode look (calm but clear): red frames, a soft red edge inside the grid, red outline on the pointed item.</summary>
+		/// <summary>
+		/// Trash mode look (calm but clear): a thin red line around the grid, the button red, red on the pointed item. Up to a47 all
+		/// frames, the table's edge and its turntable were red too, and the grid's edge glowed (too loud, the user).
+		/// </summary>
 		private void BuildTrashEffects(float sx, float syTop, float syBot)
 		{
 			_trashFx = new GameObject("TrashModeEffects");
@@ -35,12 +37,12 @@ namespace StashBoard
 				List<Vector3> v = new List<Vector3>();
 				List<Color> c = new List<Color>();
 				List<int> t = new List<int>();
-				float g = Mathf.Min(0.05f * _ui, Mathf.Min(sx, (syTop - syBot) / 2f) * 0.5f);
-				Color red = new Color(1f, 0.10f, 0.06f, 0.30f), clear = new Color(1f, 0.10f, 0.06f, 0f);
-				AddQuad(v, c, t, -sx, syTop - g, sx, syTop, red, red, clear, clear);
-				AddQuad(v, c, t, -sx, syBot, sx, syBot + g, clear, clear, red, red);
-				AddQuad(v, c, t, -sx, syBot, -sx + g, syTop, red, clear, clear, red);
-				AddQuad(v, c, t, sx - g, syBot, sx, syTop, clear, red, red, clear);
+				float g = 0.003f * _ui;
+				Color red = Seen(new Color(0.72f, 0.22f, 0.17f, 1f));
+				AddQuad(v, c, t, -sx, syTop - g, sx, syTop, red, red, red, red);
+				AddQuad(v, c, t, -sx, syBot, sx, syBot + g, red, red, red, red);
+				AddQuad(v, c, t, -sx, syBot + g, -sx + g, syTop - g, red, red, red, red);
+				AddQuad(v, c, t, sx - g, syBot + g, sx, syTop - g, red, red, red, red);
 				Mesh m = Own(new Mesh());
 				ApplyMesh(m, v, c, t);
 				GameObject go = new GameObject("RedEdge");
@@ -85,8 +87,9 @@ namespace StashBoard
 				List<Color> cl = new List<Color>();
 				List<int> t = new List<int>();
 				Color a = _pal.Accent;
-				Color fill = _trashMode ? new Color(1f, 0.12f, 0.08f, 0.16f) : new Color(a.r, a.g, a.b, 0.10f);
-				Color line = _trashMode ? new Color(1f, 0.22f, 0.15f, 1f) : Color.Lerp(new Color(a.r, a.g, a.b, 1f), Color.white, 0.35f);
+				// a lighter card: a black gun stands out on it, and its texts still do
+				Color fill = _trashMode ? Seen(new Color(0.62f, 0.13f, 0.09f, 0.30f)) : Shine(Color.Lerp(a, Color.white, 0.8f), HoverBright, 1f, 0.10f);
+				Color line = Seen(_trashMode ? new Color(0.88f, 0.26f, 0.19f, 1f) : Color.Lerp(new Color(a.r, a.g, a.b, 1f), Color.white, 0.35f));
 				AddRoundRect(v, cl, t, Vector2.zero, e.W * _cs - _cs * 0.06f, e.H * _cs - _cs * 0.06f, CardRadius, fill, fill, true, Mathf.Min(_cs * 0.035f, 0.006f), line);
 				ApplyMesh(_trashHoverMesh, v, cl, t);
 			}
@@ -96,7 +99,7 @@ namespace StashBoard
 		/// <summary>Trash mode: delete one stored item (its data and the shown copy).</summary>
 		private void DeleteEntry(StashEntry e)
 		{
-			if (e == null || !Page.Entries.Contains(e)) return;
+			if (e == null || !Page.Entries.Contains(e) || DeletedFileBroken()) return;
 			Board other = HolderElsewhere(e);
 			Displayed d;
 			if (other != null)
@@ -132,7 +135,8 @@ namespace StashBoard
 		/// <summary>An item let go over the bin.</summary>
 		private void TrashObject(FVRPhysicalObject o)
 		{
-			string name = o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name;
+			if (DeletedFileBroken()) return; // it falls
+			string name = NameOf(o);
 			List<DeletedItem> gone = new List<DeletedItem>();
 			DeletedItem it = RememberLoose(o, DeletedBy.Bin);
 			if (it != null) gone.Add(it);
@@ -187,6 +191,7 @@ namespace StashBoard
 		/// <summary>Deletes the loose items lying on this board's table (not the vise's platform, not what sits on it).</summary>
 		private void ClearTable()
 		{
+			if (DeletedFileBroken()) return;
 			ItemsOnTable();
 			List<FVRPhysicalObject> objs = new List<FVRPhysicalObject>();
 			foreach (Rigidbody rb in _tableRiders)

@@ -150,11 +150,14 @@ namespace StashBoard
 
 		private float _nextLoadedCheck;
 
-		/// <summary>Twice a second: rounds in the shown magazines and guns (and a swapped magazine's size) on their cards.</summary>
+		/// <summary>
+		/// Now and then: rounds in the shown magazines and guns (and a magazine's size) on their cards. In a slot rounds go in and out:
+		/// twice a second; items on a page cannot be changed by hand (1.4.0-a81): every 2 s, for what settles after it was loaded.
+		/// </summary>
 		private void RefreshLoaded()
 		{
 			if (Time.unscaledTime < _nextLoadedCheck) return;
-			_nextLoadedCheck = Time.unscaledTime + 0.5f;
+			_nextLoadedCheck = Time.unscaledTime + (_rules.OneCell ? 0.5f : 2f);
 			foreach (Displayed d in _displayed.Values)
 			{
 				if (d.Obj == null || d.Entry == null) continue;

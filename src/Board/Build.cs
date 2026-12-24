@@ -22,10 +22,11 @@ namespace StashBoard
 			_matCells = MakeMat(Color.white, QCells);
 			_matCards = MakeMat(Color.white, QCards);
 			_matFootprint = MakeMat(Color.white, QFootprint);
+			_matNextRound = MakeMat(Color.white, QButton);
 			_matTooltipVtx = MakeMat(Color.white, QTooltip);
 			_matTray = MakeSolidMat(_pal.Tray);
 			_matFrame = MakeSolidMat(_pal.Frame);
-			_matScreen = MakeSolidMat(_pal.Screen);
+			_matScreen = MakeSolidMat(Color.Lerp(_pal.Screen, Color.black, 0.3f));
 			_matHandle = MakeSolidMat(Color.Lerp(_pal.Frame, Color.black, 0.45f));
 			_matHandleHover = MakeSolidMat(_pal.Accent);
 			_matHandleKnob = MakeSolidMat(Color.Lerp(_pal.Frame, Color.white, 0.22f));
@@ -33,28 +34,27 @@ namespace StashBoard
 			_matBolt = MakeSolidMat(_pal.Bolt);
 			// Buttons: the body mesh carries the shading (lighter rim on top, darker toward the bottom), the material its color
 			_matButton = MakeMat(Tint(_pal.Button), QButton);
-			_matButtonHover = MakeMat(Tint(_pal.Accent * 0.66f), QButton);
+			_matButtonHover = MakeMat(Tint(Color.Lerp(_pal.Button, _pal.Accent, 0.30f)), QButton);
 			_matButtonLit = MakeMat(Tint(_pal.Accent * 0.56f), QButton);
-			_matButtonDanger = MakeMat(Tint(new Color(0.60f, 0.12f, 0.10f)), QButton);
+			_matButtonDanger = MakeMat(Tint(new Color(0.44f, 0.11f, 0.09f)), QButton);
 			_matGear = MakeMat(Tint(Color.Lerp(_pal.Button, Color.white, 0.16f)), QButton);
 			_matScreenFx = MakeMat(Color.white, QScreenFx);
 			_matIcon = MakeMat(Color.white, QTextShadow);
-			_matBin = MakeMat(Tint(new Color(0.28f, 0.07f, 0.06f)), QButton);
-			_matBinHot = MakeMat(Tint(new Color(0.80f, 0.16f, 0.10f)), QButton);
+			_matBin = MakeMat(Tint(new Color(0.28f, 0.09f, 0.075f)), QButton); // the buttons' body in a quiet red (a45 ~ a47 dark with a red edge: not one of them, the user)
+			_matBinHot = MakeMat(Tint(new Color(0.62f, 0.14f, 0.10f)), QButton);
 			_matVignette = MakeMat(Color.white, QFootprint);
 			_matTrashOutline = MakeMat(Color.white, QFootprint);
-			_matOverlay = MakeMat(new Color(0f, 0f, 0f, 0.62f), QOverlay);
+			_matOverlay = MakeMat(new Color(0f, 0f, 0f, 0.50f), QOverlay);
 			_matDialog = MakeMat(Color.white, QDialog);
-			_matDlgButton = MakeMat(Tint(Color.Lerp(_pal.Button, Color.white, 0.07f)), QDialogButton);
-			_matDlgButtonHover = MakeMat(Tint(_pal.Accent * 0.66f), QDialogButton);
-			{
-				Color off = Color.Lerp(_pal.Button, Color.black, 0.55f);
-				off.a = 0.45f;
-				_matDlgButtonOff = MakeMat(off, QDialogButton);
-			}
-			_matDlgButtonLit = MakeMat(Tint(_pal.Accent * 0.56f), QDialogButton);
-			_matDlgDanger = MakeMat(Tint(new Color(0.62f, 0.12f, 0.09f)), QDialogButton);
+			_matDlgButton = MakeMat(Color.white, QDialogButton); // these four: colors in WinButtons (Look.cs)
+			_matDlgButtonHover = MakeMat(Color.white, QDialogButton);
+			_matDlgButtonOff = MakeMat(Color.white, QDialogButton);
+			_matDlgButtonLit = MakeMat(Color.white, QDialogButton); // and an accent bar (AddLitBar)
+			_matSelect = MakeMat(Color.white, QButton);
+			WinButtons();
+			_matDlgDanger = MakeMat(Tint(new Color(0.36f, 0.09f, 0.075f)), QDialogButton);
 			_matDlgIcon = MakeMat(Color.white, QDialogText);
+			_matDlgKnob = MakeMat(Color.white, QDialogKnob);
 			_matDlgInset = MakeMat(Color.white, QDialogInset);
 
 			_font = (Font)Resources.GetBuiltinResource(typeof(Font), "Arial.ttf");
@@ -96,13 +96,15 @@ namespace StashBoard
 			_trayPanelR = px0 + _panelW + ft + 0.02f * u;
 			const float trayDepth = HousingDepth;
 			float bi = 0.009f * u; // screws in the corners of the housing
-			AddBolt(new Vector3(_trayL + bi, _trayTop - bi, 0f), null, 0);
-			AddBolt(new Vector3(_trayL + bi, _trayBot + bi, 0f), null, 1);
+			// a small board (a side panel's page or slot, a bag's panel) shows no housing, screws or handles (HideForMini): not made for it (a104)
+			if (!_small) AddBolt(new Vector3(_trayL + bi, _trayTop - bi, 0f), null, 0);
+			if (!_small) AddBolt(new Vector3(_trayL + bi, _trayBot + bi, 0f), null, 1);
 			_boltsGridRight = new GameObject("BoltsGridRight");
 			_boltsGridRight.transform.SetParent(transform, false);
-			AddBolt(new Vector3(_trayGridR - bi, _trayTop - bi, 0f), _boltsGridRight.transform, 2);
-			AddBolt(new Vector3(_trayGridR - bi, _trayBot + bi, 0f), _boltsGridRight.transform, 3);
+			if (!_small)
 			{
+				AddBolt(new Vector3(_trayGridR - bi, _trayTop - bi, 0f), _boltsGridRight.transform, 2);
+				AddBolt(new Vector3(_trayGridR - bi, _trayBot + bi, 0f), _boltsGridRight.transform, 3);
 				// Housing around the grid, open behind it: a box 20 cm deep, so items reaching behind the grid's face
 				// are not cut off; its back is the dark screen
 				float zc = 0.001f + trayDepth / 2f;
@@ -111,8 +113,17 @@ namespace StashBoard
 				MakeCube("TrayBottom", new Vector3((L + R) / 2f, (B + syBot) / 2f, zc), new Vector3(R - L, syBot - B, trayDepth), _matTray);
 				MakeCube("TrayLeft", new Vector3((L - sx) / 2f, (syTop + syBot) / 2f, zc), new Vector3(-sx - L, syTop - syBot, trayDepth), _matTray);
 				MakeCube("TrayRight", new Vector3((sx + R) / 2f, (syTop + syBot) / 2f, zc), new Vector3(R - sx, syTop - syBot, trayDepth), _matTray);
-				// back of the well: dark toward you, housing color seen from behind
 				const float darkT = 0.004f;
+				{
+					// its inner walls: dark as its back (up to a45 in the housing's green, which showed through the cards at the edges)
+					const float liner = 0.002f;
+					float h = syTop - syBot, my = (syTop + syBot) / 2f, lz = 0.001f + WellDepth / 2f;
+					MakeCube("WellTop", new Vector3(0f, syTop - liner / 2f, lz), new Vector3(sx * 2f, liner, WellDepth), _matScreen);
+					MakeCube("WellBottom", new Vector3(0f, syBot + liner / 2f, lz), new Vector3(sx * 2f, liner, WellDepth), _matScreen);
+					MakeCube("WellLeft", new Vector3(-sx + liner / 2f, my, lz), new Vector3(liner, h, WellDepth), _matScreen);
+					MakeCube("WellRight", new Vector3(sx - liner / 2f, my, lz), new Vector3(liner, h, WellDepth), _matScreen);
+				}
+				// back of the well: dark toward you, housing color seen from behind
 				MakeCube("WellBack", new Vector3(0f, (syTop + syBot) / 2f, 0.001f + WellDepth + darkT / 2f), new Vector3(sx * 2f, syTop - syBot, darkT), _matScreen);
 				MakeCube("WellBackOuter", new Vector3(0f, (syTop + syBot) / 2f, 0.001f + (WellDepth + darkT + trayDepth) / 2f), new Vector3(sx * 2f, syTop - syBot, trayDepth - WellDepth - darkT), _matTray);
 			}
@@ -121,15 +132,15 @@ namespace StashBoard
 			GameObject screen = MakeQuad("Screen", new Vector3(0f, (syTop + syBot) / 2f, 0.0005f), new Vector2(sx * 2f, syTop - syBot), _matScreen);
 			screen.GetComponent<MeshRenderer>().enabled = false;
 			AddPointable(screen, BoardPointable.PointKind.Surface, null);
-			GameObject wellFx = BuildScreenFx("ScreenFx", null, -sx, syBot, sx, syTop, 0.045f * u, null);
+			GameObject wellFx = BuildScreenFx("ScreenFx", null, -sx, syBot, sx, syTop, null);
 			wellFx.transform.localPosition = new Vector3(0f, 0f, 0.001f + WellDepth - 0.0004f);
 			MakeFrame("HeadFrame", 0f, hx, headTop, headBot, ft, fd, fz, null);
 			MakeQuad("HeadScreen", new Vector3(0f, _headMidY, 0.0005f), new Vector2(hx * 2f, _headH), _matScreen);
 			{
 				// top display: accent bar in front of the text
 				float ax0 = -hx + 0.010f * u, ay0 = headBot + _headH * 0.18f, ay1 = headTop - _headH * 0.18f;
-				Color ac = _pal.Accent;
-				BuildScreenFx("HeadFx", null, -hx, headBot, hx, headTop, 0.016f * u,
+				Color ac = Seen(_pal.Accent);
+				BuildScreenFx("HeadFx", null, -hx, headBot, hx, headTop,
 					(v, c, t) => AddQuad(v, c, t, ax0, ay0, ax0 + 0.0035f * u, ay1, ac, ac, ac, ac));
 			}
 			float hx0 = -hx + 0.024f * u;
@@ -163,6 +174,8 @@ namespace StashBoard
 			MakeFrame("SetFrame", _panelCx, _panelW / 2f, headTop, headBot, ft, fd, fz, pr);
 			_groupButton = AddButton(GroupLabel(), new Vector3(px0 + selW / 2f, _headMidY, -0.002f), new Vector2(selW, _headH), ToggleDropdown, 0, pr);
 			SetHitPad(_groupButton, ft + 0.006f * u); // hit area out to the frame
+			_groupButton.Normal = _matSelect;
+			_groupButton.Renderer.sharedMaterial = _matSelect;
 			_groupButton.Label.anchor = TextAnchor.MiddleLeft;
 			_groupButton.Label.characterSize = 0.0030f * u;
 			_groupButton.Label.transform.localPosition = new Vector3(px0 + 0.075f * u, _headMidY, -0.004f);
@@ -186,28 +199,29 @@ namespace StashBoard
 			GameObject panel = MakeQuad("PanelScreen", new Vector3(_panelCx, (syTop + pBot) / 2f, 0.0005f), new Vector2(_panelW, syTop - pBot), _matScreen);
 			ToParent(panel, pr);
 			AddPointable(panel, BoardPointable.PointKind.Surface, null);
-			BuildScreenFx("PanelFx", pr, px0, pBot, px0 + _panelW, syTop, 0.03f * u, null);
+			BuildScreenFx("PanelFx", pr, px0, pBot, px0 + _panelW, syTop, null);
 			AddBolt(new Vector3(_trayPanelR - bi, _trayTop - bi, 0f), pr, 4);
 			AddBolt(new Vector3(_trayPanelR - bi, _trayBot + bi, 0f), pr, 5);
 			float binW = 0.17f * u, binH = 0.12f * u, bth = 0.045f * u;
 			_binSize = new Vector2(binW, binH);
 			_binCenter = new Vector3(px0 + 0.012f * u + binW / 2f, pBot + 0.012f * u + binH / 2f, -0.002f);
-			GameObject bin = MakeButtonBody("Bin", _binCenter, _binSize, _matBin);
+			GameObject bin = MakeButtonBody("Bin", _binCenter, _binSize, _matBin, true);
 			ToParent(bin, pr);
 			_binRenderer = bin.GetComponent<MeshRenderer>();
 			MakeMeshObject("BinIcon", pr, _binCenter + new Vector3(0f, 0.027f * u, -0.003f),
-				Own(TrashIconMesh(0.042f * u, new Color(1f, 0.88f, 0.85f, 0.95f), new Color(0.35f, 0.05f, 0.04f, 0.9f))), _matIcon);
-			TextMesh bt = MakeText("BinLabel", _binCenter + new Vector3(0f, -0.014f * u, -0.003f), 0.0026f * u, TextAnchor.MiddleCenter);
+				Own(TrashIconMesh(0.042f * u, new Color(0.93f, 0.94f, 0.91f, 1f), Seen(new Color(0.36f, 0.11f, 0.09f, 1f)))), _matIcon);
+			TextMesh bt = MakeText("BinLabel", _binCenter + new Vector3(0f, -0.014f * u, -0.003f), 0.0025f * u, TextAnchor.MiddleCenter);
 			bt.text = "TRASH";
 			bt.fontStyle = FontStyle.Bold;
 			ToParent(bt.gameObject, pr);
-			TextMesh bt2 = MakeText("BinHelp", _binCenter + new Vector3(0f, -0.040f * u, -0.003f), 0.0013f * u, TextAnchor.MiddleCenter);
-			bt2.text = "drop here to delete";
+			TextMesh bt2 = MakeText("BinHelp", _binCenter + new Vector3(0f, -0.040f * u, -0.003f), 0.0016f * u, TextAnchor.MiddleCenter);
+			_binHelp = bt2; // its text: ApplyHints (Lang.cs)
 			bt2.alignment = TextAlignment.Center;
-			bt2.color = new Color(1f, 0.82f, 0.78f, 1f);
+			bt2.color = Seen(new Color(0.82f, 0.76f, 0.73f, 1f));
 			ToParent(bt2.gameObject, pr);
 			_trashButton = AddButton("TRASH MODE", new Vector3(_binCenter.x, _binCenter.y + binH / 2f + 0.012f * u + bth / 2f, -0.002f), new Vector2(binW, bth), ToggleTrashMode, 0, pr);
 			_trashButton.LitMat = _matButtonDanger;
+			_trashButton.Label.characterSize = 0.0025f * u;
 			// Clear the table: right of TRASH / TRASH MODE, as tall as both; press twice (the first press asks)
 			float ctTop = _trashButton.LocalPos.y + bth / 2f, ctBot = _binCenter.y - binH / 2f;
 			// UNLOAD TABLE in the upper half of that place
@@ -216,6 +230,7 @@ namespace StashBoard
 			_unloadTableButton.Label.characterSize = 0.0025f * u;
 			_clearTableButton = AddButton(ClearTableLabel, new Vector3(tbX, ctBot + tbH / 2f, -0.002f), new Vector2(binW, tbH), PressClearTable, 0, pr);
 			_clearTableButton.LitMat = _matButtonDanger;
+			_clearTableButton.Label.characterSize = 0.0025f * u;
 			// small page view: the panel above TRASH MODE (built once the arrow icons exist, below)
 			_miniX0 = px0 + 0.012f * u;
 			_miniX1 = px0 + _panelW - 0.012f * u;
@@ -293,7 +308,7 @@ namespace StashBoard
 			_matHandleLocked = MakeSolidMat(Color.Lerp(_pal.Frame, Color.black, 0.65f));
 			_matTableKnobLocked = MakeMat(new Color(0.5f, 0.5f, 0.5f, 0.10f), QTable);
 
-			BuildHandles();
+			if (!_small) BuildHandles();
 			BuildTrashEffects(sx, syTop, syBot);
 
 			// Item name window
@@ -445,8 +460,8 @@ namespace StashBoard
 		private BoardButton AddButton(string label, Vector3 localPos, Vector2 size, Action onPress, int layer, Transform parent)
 		{
 			bool top = layer > 0;
-			GameObject q = MakeButtonBody("Button_" + label, localPos, size, top ? _matDlgButton : _matButton);
-			TextMesh tm = MakeText("Label_" + label, localPos + new Vector3(0f, 0f, -0.002f), 0.0028f * _ui, TextAnchor.MiddleCenter);
+			GameObject q = MakeButtonBody("Button_" + label, localPos, size, top ? _matDlgButton : _matButton, true);
+			TextMesh tm = MakeText("Label_" + label, localPos + new Vector3(0f, 0f, -0.002f), 0.0028f * (_labelUi > 0f ? _labelUi : _ui), TextAnchor.MiddleCenter);
 			tm.text = label;
 			tm.fontStyle = FontStyle.Bold;
 			if (top) tm.GetComponent<MeshRenderer>().sharedMaterial = _dlgTextMat;

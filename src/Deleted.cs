@@ -18,8 +18,10 @@ namespace StashBoard
 		public string SetName;
 		public int Page;        // the page's number then (1 = first), 0 = not from a page
 		public string When;     // local time, "yyyy-MM-dd HH:mm"
+		public int Slot;        // with Set 0: 0 = the AMMO slot (or not from a slot), 1 = the SIDE tab's BAG slot (since 1.4.0)
 
 		[NonSerialized] internal Board TakenBy; // a board is loading it into a hand
+		[NonSerialized] internal string BagId;  // not deleted: an item of this bag, in the BAG slot's list (Board\BagList.cs)
 		[NonSerialized] internal byte[] Text;   // it as JSON (an item here does not change)
 	}
 
@@ -82,7 +84,7 @@ namespace StashBoard
 		{
 			int i = Items.IndexOf(it);
 			if (i < 0) return;
-			Items[i] = new DeletedItem { Item = rest, By = it.By, Set = it.Set, SetName = it.SetName, Page = it.Page, When = it.When };
+			Items[i] = new DeletedItem { Item = rest, By = it.By, Set = it.Set, SetName = it.SetName, Page = it.Page, When = it.When, Slot = it.Slot };
 			Changed();
 		}
 
@@ -99,6 +101,11 @@ namespace StashBoard
 		}
 
 		// ---------- the file ----------
+
+		/// <summary>It cannot be written (now): nothing more is deleted, as it would be gone for good after a restart.</summary>
+		public static bool WriteFailed { get { return _file != null && (_file.Failed || _file.NoWrite); } }
+
+		public static void TryAgain() { Save(); }
 
 		private static bool MakeText(DeletedItem it)
 		{

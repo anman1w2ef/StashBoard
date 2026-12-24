@@ -24,11 +24,12 @@ namespace StashBoard
 		private BoardButton FindTarget(Vector3 lp, float margin, bool touch)
 		{
 			BoardButton best = null;
+			float front = IsBagBoard ? BagTouchFront : 0.13f; // a bag's small buttons: only a hand close to them (the user, a27)
 			foreach (BoardButton b in _buttons)
 			{
 				if (!Usable(b)) continue;
 				float dz = (lp.z - b.LocalPos.z) * _scale; // real distance in front of / behind the button
-				if (dz < -0.13f || dz > 0.10f) continue;
+				if (dz < -front || dz > 0.10f) continue;
 				if (Mathf.Abs(lp.x - b.LocalPos.x) < b.Size.x / 2f + margin + b.Pad && Mathf.Abs(lp.y - b.LocalPos.y) < b.Size.y / 2f + margin + b.Pad)
 					if (best == null || b.LocalPos.z < best.LocalPos.z) best = b;
 			}
@@ -64,7 +65,10 @@ namespace StashBoard
 
 			// Touching a button or handle with the hand
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
-			BoardButton target = FindTarget(lp, 0.015f * _ui, true);
+			BoardButton target = FindTarget(lp, IsBagBoard ? BagTouchSide * _bagK / _scale : 0.015f * _ui, true);
+
+			// A bag's panel: trigger at a bag attached to the bag opens its window (BagPanel.cs)
+			if (target == null && _modal == ModalKind.None && TriggerAttachedBag(hand)) return;
 
 			// Right in front of the grid: an item there is taken by hand (before any pointer)
 			if (target == null && _modal == ModalKind.None && TakeByHand(i, hand)) return;
@@ -72,14 +76,29 @@ namespace StashBoard
 			if (target == null && _modal == ModalKind.None) target = TouchedTableControl(HandPoint(hand));
 			if (target == null || _dragHand >= 0) return;
 			target.Hover = true;
+			target.PointedAt = lp;
 			HoverBuzz(i, hand, target);
 			if (target.IsHandle)
 			{
 				if (hand.Input.GripDown) StartDrag(i, hand, false, Vector3.zero, target);
+				else if (target.Mode == HandleMode.WindowMove && hand.Input.TriggerDown)
+				{
+					StartDrag(i, hand, false, Vector3.zero, target); // a pouch window's bar: the trigger too
+					_dragByTrigger = _dragHand == i;
+				}
 			}
 			else if (target.OnGrip != null && hand.Input.GripDown) Grip(target, hand);
+			else if (target.Mode == HandleMode.BagMove && hand.Input.TriggerDown && _bagGrabs.Contains(target))
+			{
+				StartDrag(i, hand, false, Vector3.zero, target); // a bag's grab point, the hand at it: the bag moves in the panel's plane (a21)
+				_dragByTrigger = _dragHand == i;
+			}
 			else if (target.OnTake != null && hand.Input.GripDown) Take(target, hand, false);
 			else if (target.OnTake != null && OneRoundPress(hand)) Take(target, hand, true);
+			else if (target.OnSlide != null)
+			{
+				if (hand.Input.TriggerPressed) Slide(target, lp, hand);
+			}
 			else if (hand.Input.TriggerDown)
 			{
 				Press(target, hand);
@@ -94,10 +113,12 @@ namespace StashBoard
 			Buzz(hand, true);
 			if (_controlsLocked)
 			{
-				Flash(L("Locked", "ロック中です"));
+				if (!_isWindow) Flash(L("Locked", "ロック中です")); // a pouch window: its LOCKED tag says it (BagPanel.cs)
 				return;
 			}
+			TouchWindow();
 			_dragHand = i;
+			_dragByTrigger = false;
 			_dragRemote = remote;
 			_dragButton = part;
 			_dragStartPos = transform.position;
@@ -121,6 +142,19 @@ namespace StashBoard
 			}
 			else if (IsViseMode(part.Mode)) StartViseDrag(hand, remote, part);
 			_dragPlane = new Plane(transform.forward, transform.position);
+			if (part.Mode == HandleMode.WindowMove && _isWindow && _winRoot != null)
+			{
+				// a pouch window's bar: moved in the panel's axes, so the window stays with the bag while it is held (a21)
+				Transform r = _winRoot.transform;
+				_dragWinStart = _winPos;
+				_dragWinHand = Quaternion.Inverse(r.rotation) * ((remote ? hitWorld : HandPoint(hand)) - r.position);
+			}
+			if (part.Mode == HandleMode.BagMove)
+			{
+				// a bag's grab point with the pointer: the bag moves in the panel's plane (BagPanel.cs)
+				_dragPlane = new Plane(transform.forward, remote ? hitWorld : HandPoint(hand));
+				_dragBagStart = _bag != null && _bag.Obj != null ? _bag.Obj.transform.position : Vector3.zero;
+			}
 		}
 
 		/// <summary>
@@ -130,7 +164,7 @@ namespace StashBoard
 		/// </summary>
 		private void ContinueDrag(HandState hs, FVRViveHand hand)
 		{
-			if (!hand.Input.GripPressed || _dragButton == null)
+			if (!(_dragByTrigger ? hand.Input.TriggerPressed : hand.Input.GripPressed) || _dragButton == null)
 			{
 				EndDrag();
 				return;
@@ -178,6 +212,23 @@ namespace StashBoard
 				}
 				return;
 			}
+			if (mode == HandleMode.WindowMove && _isWindow && _winRoot != null)
+			{
+				Transform r = _winRoot.transform;
+				Vector3 p;
+				if (_dragRemote)
+				{
+					Ray wr = new Ray(hand.Input.OneEuroPointingPos, hand.Input.OneEuroPointRotation * Vector3.forward);
+					float we;
+					if (!new Plane(transform.forward, transform.position).Raycast(wr, out we) || we <= 0f || we > LaserMaxDistance * 2f) return;
+					p = wr.GetPoint(we);
+				}
+				else p = HandPoint(hand);
+				Vector3 lp = Quaternion.Inverse(r.rotation) * (p - r.position);
+				_winPos = new Vector3(_dragWinStart.x + lp.x - _dragWinHand.x, _dragWinStart.y + lp.y - _dragWinHand.y, _dragWinStart.z);
+				PlaceWindow();
+				return;
+			}
 			Vector3 d;
 			if (_dragRemote)
 			{
@@ -188,6 +239,20 @@ namespace StashBoard
 				d = hitWorld - _dragStartHit;
 			}
 			else d = HandPoint(hand) - _dragStartHand;
+			if (mode == HandleMode.BagMove)
+			{
+				if (_bag == null || _bag.Obj == null) return;
+				_bag.MoveInAir(_dragBagStart + d - _dragPlane.normal * Vector3.Dot(d, _dragPlane.normal));
+				FollowBag();
+				PlaceMyWindows();
+				return;
+			}
+			if (mode == HandleMode.WindowMove)
+			{
+				// a pouch window's bar: anywhere in its plane (BagPanel.cs)
+				transform.position = _dragStartPos + d - _dragPlane.normal * Vector3.Dot(d, _dragPlane.normal);
+				return;
+			}
 			Vector3 dir = mode == HandleMode.MoveY ? _dragUp : _dragRight;
 			transform.position = _dragStartPos + dir * Vector3.Dot(d, dir);
 		}
@@ -249,12 +314,43 @@ namespace StashBoard
 		/// <summary>After a drag: the board's own place is not kept (it always opens at the same place); the table's height and distance are.</summary>
 		private void SaveBoardPlace()
 		{
+			if (_isWindow)
+			{
+				SaveWindowPlace(); // kept for the pouch (BagPanel.cs)
+				return;
+			}
+			if (IsBagBoard) return; // a bag's panel: no place of its own (it is in front of the bag)
 			SaveTable();
+		}
+
+		// ---------- a hand did something on a board ----------
+
+		private static FVRViveHand _actHand;
+		private static int _actFrame = -100;
+
+		/// <summary>
+		/// The hand pressed, gripped or put down something on a board (on: the item's id, or null). "Press again to load" of another
+		/// item is over then (the user, 1.4.0-a96).
+		/// </summary>
+		private static void NoteAct(FVRViveHand hand, string on)
+		{
+			_actHand = hand;
+			_actFrame = Time.frameCount;
+			if (_warnedFor != null && _warnedFor != on) ForgetAsked();
+		}
+
+		/// <summary>
+		/// The other hand did something just now. A press makes windows, lists and cards again, so what this hand points at is a new
+		/// button at the same place (or another page's item): not a reason to buzz (the user, 1.4.0-a96: both controllers buzzed).
+		/// </summary>
+		private static bool OtherActed(FVRViveHand hand)
+		{
+			return _actHand != hand && Time.frameCount - _actFrame <= 8;
 		}
 
 		// ---------- buzz (haptics) ----------
 
-		private static FVRHapticBuzzProfile _hapLight, _hapItem, _hapGrab;
+		private static FVRHapticBuzzProfile _hapLight, _hapItem, _hapGrab, _hapStep;
 
 		/// <summary>
 		/// Controller vibration, weaker than the game's own: light = a new button, slot or placing position;
@@ -265,7 +361,7 @@ namespace StashBoard
 			Buzz(hand, grab ? 2 : 0);
 		}
 
-		/// <summary>kind: 0 = button / handle reached, 1 = item (slot reached, placing position changed), 2 = handle grabbed.</summary>
+		/// <summary>kind: 0 = button / handle reached, 1 = item (slot reached, placing position changed), 2 = handle grabbed, 3 = a slider's value changed (very light).</summary>
 		private static void Buzz(FVRViveHand hand, int kind)
 		{
 			if (hand == null || !StashBoardPlugin.Haptics.Value) return;
@@ -300,7 +396,16 @@ namespace StashBoard
 						_hapGrab.AmpMult = src.AmpMult * 0.6f;
 					}
 				}
-				FVRHapticBuzzProfile p = kind == 2 ? _hapGrab : kind == 1 ? _hapItem : _hapLight;
+				if (_hapStep == null)
+				{
+					FVRHapticBuzzProfile src = h.Buzz_OnHoverInventorySlot != null ? h.Buzz_OnHoverInventorySlot : h.Buzz_OnHoverInteractive;
+					if (src != null)
+					{
+						_hapStep = UnityEngine.Object.Instantiate(src);
+						_hapStep.AmpMult = src.AmpMult * 0.3f;
+					}
+				}
+				FVRHapticBuzzProfile p = kind == 3 ? _hapStep : kind == 2 ? _hapGrab : kind == 1 ? _hapItem : _hapLight;
 				if (p != null) hand.Buzz(p);
 			}
 			catch (Exception) { /* no vibration on this controller */ }
@@ -318,7 +423,7 @@ namespace StashBoard
 			hs.SlotFrame = Time.frameCount;
 			StashEntry e = null; // empty cells: no buzz
 			if (lp.x >= -_bw / 2f && lp.x <= _bw / 2f && lp.y >= -_bh / 2f && lp.y <= _bh / 2f) e = EntryAt(lp);
-			if (e != null && e != hs.SlotEntry) Buzz(hand, 1);
+			if (e != null && e != hs.SlotEntry && !OtherActed(hand)) Buzz(hand, 1);
 			hs.SlotEntry = e;
 		}
 
@@ -328,7 +433,7 @@ namespace StashBoard
 			if (hi < 0 || hi >= _hands.Length || b == null) return;
 			HandState hs = _hands[hi];
 			if (hs == null) return;
-			if (hs.HoverButton != b || Time.frameCount - hs.HoverFrame > 3) Buzz(hand, false);
+			if ((hs.HoverButton != b || Time.frameCount - hs.HoverFrame > 3) && !OtherActed(hand)) Buzz(hand, false);
 			hs.HoverButton = b;
 			hs.HoverFrame = Time.frameCount;
 		}

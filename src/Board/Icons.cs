@@ -20,7 +20,6 @@ namespace StashBoard
 		private readonly HashSet<string> _iconEntries = new HashSet<string>();
 		private readonly HashSet<string> _onDemand = new HashSet<string>(); // icons being loaded because a hand asked
 		private readonly Dictionary<string, long> _heavyBytes = new Dictionary<string, long>();
-		private readonly HashSet<string> _heavyWhole = new HashSet<string>(); // its size is the whole item (else: its mod files)
 		private Material _iconMat;
 
 		private static long HeavyLimit
@@ -37,7 +36,7 @@ namespace StashBoard
 		/// <summary>The item was real before in this game session: it does not become an icon again (but see Shared.cs).</summary>
 		private static bool StaysReal(StashEntry e)
 		{
-			int rules = (StashBoardPlugin.UseIcons.Value ? 1 : 0) + (StashBoardPlugin.ModularIcons.Value ? 2 : 0) + StashBoardPlugin.IconFromMB.Value * 4;
+			int rules = (StashBoardPlugin.UseIcons.Value ? 1 : 0) + (int)StashBoardPlugin.ModularIcons.Value * 2 + StashBoardPlugin.IconFromMB.Value * 8;
 			if (rules != _iconRules)
 			{
 				_iconRules = rules;
@@ -50,17 +49,57 @@ namespace StashBoard
 		/// ICONS: is the item shown as an icon until it is pressed? bytes = how heavy it is: the whole item as read when it was last
 		/// shown (whole), or, never read yet, all its mod files. What is in memory already makes no difference: a modular gun's
 		/// parts cannot be seen in its data, so one gun of a kind in memory would make all of them count as loaded.
+		/// With ModulWorkshop Optimizer they can (OptimizerParts): Modular as icons > FIRST TIME waits only while part files are unread.
 		/// </summary>
 		private static bool WaitsAsIcon(StashEntry e, VaultFile vf, out long bytes, out bool whole)
 		{
 			bytes = 0;
 			whole = e.ItemKB > 0;
 			bool stays = StaysReal(e);
-			bool modular = StashBoardPlugin.ModularIcons.Value && LooksModular(e);
-			if (stays || (!modular && !StashBoardPlugin.UseIcons.Value)) return false;
+			ModularIconMode mode = StashBoardPlugin.ModularIcons.Value;
+			bool modular = mode == ModularIconMode.Always && LooksModular(e);
+			if (stays) return false;
+			modular |= mode != ModularIconMode.Off && OptimizerParts.MemoryFor(e, vf) > 0;
+			if (!modular && !StashBoardPlugin.UseIcons.Value) return false;
 			bool game;
-			bytes = whole ? e.ItemKB * 1024L : Math.Max(0L, DataBytes(vf, out game));
+			bytes = whole ? e.ItemKB * 1024L : Math.Max(0L, DataBytes(e, out game));
 			return modular || bytes >= HeavyLimit;
+		}
+
+		private readonly Dictionary<string, long> _partsLeft = new Dictionary<string, long>(); // icons with unread part files: their memory, as written
+		private float _partsAt;
+
+		/// <summary>
+		/// A few times a second: icons whose part files were read meanwhile (by another item, from anywhere) say so, and those that
+		/// waited only for that are loaded here.
+		/// </summary>
+		private void UpdatePartsLeft()
+		{
+			if (_partsLeft.Count == 0 || Time.unscaledTime < _partsAt || _pageRef == null || _loading || _onDemand.Count > 0) return;
+			_partsAt = Time.unscaledTime + 0.5f;
+			List<StashEntry> load = null;
+			foreach (StashEntry e in _pageRef.Entries)
+			{
+				long was;
+				if (!_partsLeft.TryGetValue(e.Id, out was)) continue;
+				if (!_iconEntries.Contains(e.Id) || _away.Contains(e.Id)) { _partsLeft.Remove(e.Id); continue; }
+				long now = OptimizerParts.MemoryFor(e);
+				if (now == was) continue;
+				if (now > 0) _partsLeft[e.Id] = now; else _partsLeft.Remove(e.Id);
+				RefreshMbText(e);
+				if (now > 0) continue;
+				long hb;
+				bool whole;
+				if (!WaitsAsIcon(e, null, out hb, out whole)) (load ?? (load = new List<StashEntry>())).Add(e);
+			}
+			if (load == null) return;
+			StashBoardPlugin.Detail(load.Count + " icon(s) shown as items: the Optimizer has read their parts now.");
+			foreach (StashEntry e in load)
+			{
+				RemoveSlot(e);
+				SetSlot(e, SlotState.Loading);
+			}
+			StartCoroutine(LoadPage(_loadToken, load, 0));
 		}
 
 		/// <summary>The item is not loaded: its card shows the item spawner's picture. Trigger or grip loads it.</summary>
@@ -152,12 +191,14 @@ namespace StashBoard
 			float t0 = Time.realtimeSinceStartup;
 			// not while it is still spawning from before, nor next to another modular gun (see SpawnBlocked)
 			bool modular = LooksModular(e);
-			while (SpawnBlocked(modular) || SpawningNow(e))
+			while (SpawnBlocked(e, modular, true) || SpawningNow(e))
 			{
 				yield return null;
 				if (token != _loadToken || !LoadingHere(e)) { _onDemand.Remove(e.Id); yield break; } // left, or it went to another board
 			}
+			long parts = OptimizerParts.MemoryFor(e);
 			long m0 = Perf.Now();
+			float b0 = Time.realtimeSinceStartup;
 			SpawnRequest req = StartSpawn(e, token, true);
 			if (req == null) { _onDemand.Remove(e.Id); yield break; }
 			List<SpawnRequest> running = new List<SpawnRequest> { req };
@@ -169,11 +210,12 @@ namespace StashBoard
 			_onDemand.Remove(e.Id);
 			if (token != _loadToken || req.Abandoned) yield break;
 			long m1 = Perf.Now();
-			if (m0 > 0 && m1 > 0) Budget.Add(m1 - m0);
+			Budget.Add(b0, m0);
+			if (req.Owner != this) yield break; // it went to another board with its ring (TakeOver), which counts the rest
 			if (m0 > 0 && m1 > 0 && !_itemMeasured.ContainsKey(e.Id)) _itemMeasured[e.Id] = Math.Max(0L, m1 - m0);
 			RefreshMbText(e);
 			StashBoardPlugin.Log.LogInfo("Loaded on request: " + e.DisplayName + " in " + (Time.realtimeSinceStartup - t0).ToString("0.00", CultureInfo.InvariantCulture) + " s"
-				+ (m0 > 0 && m1 > 0 ? ", memory " + Perf.DeltaMB(m1 - m0) : "") + ".");
+				+ (m0 > 0 && m1 > 0 ? ", memory " + Perf.DeltaMB(m1 - m0) : "") + (parts > 0 ? " (expected for its parts: about " + AboutMB(parts) + ")" : "") + ".");
 			Displayed d;
 			if (hand != null && hand.CurrentInteractable == null && hand.Input.GripPressed && _displayed.TryGetValue(e.Id, out d) && d.Obj != null)
 			{

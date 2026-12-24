@@ -23,11 +23,26 @@ namespace StashBoard
 		public int MiniView;
 		public int MiniSet = -1;
 		public int MiniPage;
-		// OPTIONS > UNIVERSAL OPTIONS > POINTER: the board's pointer shows only while the game's grab-laser button is held (0),
+		// OPTIONS > GENERAL > POINTER: the board's pointer shows only while the game's grab-laser button is held (0),
 		// or whenever you point at the board (1)
 		public int PointerMode;
-		// OPTIONS > UNIVERSAL OPTIONS > LANGUAGE: language of the explanations (0 = the PC's, 1 = English, 2 = Japanese)
+		// OPTIONS > GENERAL > LANGUAGE: language of the explanations (0 = the PC's, 1 = English, 2 = Japanese)
 		public int Language;
+		// OPTIONS > GENERAL > BAGS: rounds per cell in every bag, as a set's AmmoMode (1.4.0-a30)
+		public int BagAmmoMode;
+		// OPTIONS > GENERAL > BAGS: seconds per round when a bag's speedloader panel fills what is in its slot (0 ~ 3, 0.05
+		// steps; 0: all at once) (1.4.0-a38), and when its UNLOAD empties it (a39)
+		public float BagLoadSeconds = Bags.DefaultLoadSeconds;
+		public float BagUnloadSeconds = Bags.DefaultUnloadSeconds;
+		// OPTIONS > GENERAL > BAGS: seconds a bag's speedloader panel takes to load a single-use launcher again (0 ~ 300, 5 steps;
+		// -1: never) (the user, 1.4.0-a79)
+		public int BagLauncherSeconds = Bags.DefaultLauncherSeconds;
+		// OPTIONS > GENERAL > BAGS: every bag's panel and windows, as a whole, in % (50 ~ 200, 5 steps; the cells' own
+		// size is the bag mod's CellSize) (the user, 1.4.0-a65)
+		public int BagPanelSize = Bags.DefaultPanelSize;
+		// OPTIONS > GENERAL > BAGS: meters from the player at which a bag's panel closes and a locked bag comes back (1 ~ 20, 0.5
+		// steps) (the user, 1.4.0-a102)
+		public float BagReturnDistance = Bags.DefaultReturnDistance;
 		// Version 1 only (kept so old files can be read)
 		public List<StashPage> Pages = new List<StashPage>();
 
@@ -41,7 +56,7 @@ namespace StashBoard
 	}
 
 	/// <summary>
-	/// The vise (OPTIONS > UNIVERSAL OPTIONS > VISE): a round stand for a Modular Workshop platform at the table's front edge, the same for all
+	/// The vise (OPTIONS > GENERAL > VISE): a round stand for a Modular Workshop platform at the table's front edge, the same for all
 	/// sets and boards. Items holds what was in it when it went away (X = 0: the platform, X = 1: the gun on it), put back
 	/// when it is shown again.
 	/// </summary>
@@ -157,6 +172,11 @@ namespace StashBoard
 		public List<string> Proxies = new List<string>();
 		// state of moving parts such as folding stocks
 		public List<PartState> Parts = new List<PartState>();
+
+		// What VaultJson is made of, read once per text (Board.StoredIds); not saved
+		[NonSerialized] internal string IdsFrom;
+		[NonSerialized] internal List<string> Ids;
+		[NonSerialized] internal int ObjectCount;
 
 		/// <summary>A copy that does not change with this one (StashText).</summary>
 		internal StashEntry Copy()

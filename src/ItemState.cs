@@ -844,8 +844,10 @@ namespace StashBoard
 			FVRFireArmRound r = o as FVRFireArmRound;
 			if (r == null || r.ProxyRounds == null) return list;
 			foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
-				if (p != null && p.ObjectWrapper != null && !string.IsNullOrEmpty(p.ObjectWrapper.ItemID))
-					list.Add(p.ObjectWrapper.ItemID + "|" + ((int)p.Class).ToString(Inv));
+			{
+				FVRObject fo = ObjectOf(r, p);
+				if (fo != null && !string.IsNullOrEmpty(fo.ItemID)) list.Add(fo.ItemID + "|" + ((int)p.Class).ToString(Inv));
+			}
 			return list;
 		}
 
@@ -1019,11 +1021,30 @@ namespace StashBoard
 			int i = r.ProxyRounds.Count - 1;
 			FVRFireArmRound.ProxyRound p = r.ProxyRounds[i];
 			cls = p.Class;
-			fo = p.ObjectWrapper;
+			fo = ObjectOf(r, p);
+			if (fo == null) return false; // it stays in the stack
 			if (p.GO != null) UnityEngine.Object.Destroy(p.GO);
 			r.ProxyRounds.RemoveAt(i);
 			r.UpdateProxyDisplay();
-			return fo != null;
+			return true;
+		}
+
+		/// <summary>The item of a round held with a stack; one that does not say it: the game's own for its caliber and kind (null: unknown).</summary>
+		public static FVRObject ObjectOf(FVRFireArmRound stack, FVRFireArmRound.ProxyRound p)
+		{
+			return p == null ? null : p.ObjectWrapper != null ? p.ObjectWrapper : ObjectOf(stack.RoundType, p.Class);
+		}
+
+		/// <summary>The item of the round itself, as above.</summary>
+		public static FVRObject ObjectOf(FVRFireArmRound r)
+		{
+			return r == null ? null : r.ObjectWrapper != null ? r.ObjectWrapper : ObjectOf(r.RoundType, r.RoundClass);
+		}
+
+		private static FVRObject ObjectOf(FireArmRoundType type, FireArmRoundClass cls)
+		{
+			try { return AM.GetRoundSelfPrefab(type, cls); }
+			catch (Exception) { return null; }
 		}
 
 		/// <summary>A single loose round (falls like one the game ejects).</summary>

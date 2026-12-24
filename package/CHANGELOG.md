@@ -2,6 +2,29 @@
 
 Newest first. Dates are the Thunderstore upload dates (JST).
 
+## 1.4.0 - 2026-12-25
+
+Details of every change are in the [GitHub release notes](https://github.com/anman1w2ef/StashBoard/releases/tag/v1.4.0).
+
+### Added
+
+- **Bags:** bags and pouches with a grid panel of their own. They need a bag mod, such as the StashBoard bag system sample (seven bags and two pouches). The README shows how to use them.
+- **AMMO tab, UNLOAD:** takes the rounds out of a magazine and puts them back into the set.
+- **AMMO tab, figures:** the chosen kind's bullet, velocity, energy, penetration and weight. Penetration is how many of the game's plywood panels in a row it goes through.
+
+### Changed
+
+- Changed and improved the UI.
+- Changed the size rules for backpacks.
+- **Items on a board touch nothing:** what you throw or drop passes through them. To put a magazine into a gun, take the gun out first.
+- **ModulWorkshop Optimizer:** modular guns show as icons until their parts are in memory. PERFORMANCE > ICONS > **Modular as icons** changes this.
+- Big modular guns no longer hold up the rest of the page.
+- When PC memory is low, the board asks before it loads an icon.
+
+### Fixed
+
+- Fixed several bugs and unexpected behaviors.
+
 ## 1.3.2 - 2026-12-07
 
 ### Added

@@ -43,6 +43,7 @@ namespace StashBoard
 		{
 			try
 			{
+				Board.RememberForSceneSave(); // the scene may still be saved before it is gone
 				Board.CancelPendingOpen("the scene changes"); // a board waiting to be opened from a save belongs to the scene being left
 				Board.CloseAll();
 			}
@@ -330,6 +331,7 @@ namespace StashBoard
 				}
 				RaycastHit use;
 				bool ok = Board.GrabLaserOnBoard(hand, hit, cur, out use);
+				if (ok) ok = Board.GrabLaserWholeItem(hand, ref use); // a part of a stored item: the whole item, or nothing
 				if (ok)
 				{
 					if (_setGrabHit != null) _setGrabHit(hand, use);
@@ -388,7 +390,30 @@ namespace StashBoard
 	}
 
 	/// <summary>
-	/// After each hand's update: the board's pointer (OPTIONS > UNIVERSAL OPTIONS > POINTER). The game's always-on pointer is hidden
+	/// A round or speedloader does not go into an item on a board, nor from the board into something held, and a held round does
+	/// not take one from the board into its stack by the game's own palming (Board.NoPlug; the other ways in: Board.ClosePlugs).
+	/// </summary>
+	internal static class PlugPatches
+	{
+		[HarmonyPatch(typeof(FVRFireArmRound), "OnTriggerEnter")]
+		[HarmonyPrefix]
+		private static bool RoundPrefix(FVRFireArmRound __instance, Collider collider)
+		{
+			try { return !Board.NoPlug(__instance, collider); }
+			catch (Exception) { return true; }
+		}
+
+		[HarmonyPatch(typeof(Speedloader), "OnTriggerEnter")]
+		[HarmonyPrefix]
+		private static bool SpeedloaderPrefix(Speedloader __instance, Collider c)
+		{
+			try { return !Board.NoPlug(__instance, c); }
+			catch (Exception) { return true; }
+		}
+	}
+
+	/// <summary>
+	/// After each hand's update: the board's pointer (OPTIONS > GENERAL > POINTER). The game's always-on pointer is hidden
 	/// on the board while not used there; with the grab laser's button held (the game turns its pointer off then) the board points
 	/// by itself, so an item's name shows and the grip takes it.
 	/// </summary>
@@ -419,6 +444,7 @@ namespace StashBoard
 				if (file != null)
 					foreach (Board b in Board.All)
 						if (b != null && b.IsOpen) b.AddSaveMarker(file);
+				Board.AddRememberedMarkers(file);
 			}
 			catch (Exception ex)
 			{
@@ -507,6 +533,194 @@ namespace StashBoard
 			if (!Board.ProtectedOnBoard(__instance)) return true;
 			if (CookingOff != null) CookingOff.SetValue(__instance, false); // not again next frame
 			return false;
+		}
+	}
+
+	/// <summary>A bag item is made: BagItem.Made (lifted onto the item spawner's pad, not thrown out of what it is stuck in).</summary>
+	internal static class BagSpawnPatch
+	{
+		[HarmonyPatch(typeof(FVRPhysicalObject), "Awake")]
+		[HarmonyPostfix]
+		private static void Awake(FVRPhysicalObject __instance)
+		{
+			try { BagItem.Made(__instance); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+	}
+
+	/// <summary>
+	/// Bags (1.4.0, see BagItem.cs). A harnessed bag fixed in the air stays in its quickbelt slot: the slot must not move it with
+	/// the player (FVRPlayerBody moves every slot's CurObject by how far the player moved, MoveContents*), and the game puts
+	/// an item in a slot on the NoCol layer, which a hand could not reach in the air. Bags are never spawn locked (the
+	/// game reads a saved harness / spawn lock as spawn lock first when the item can be spawn locked: ConfigureFromFlagDic),
+	/// and grabbing a bag in the air ends its being fixed there.
+	/// </summary>
+	internal static class BagPatches
+	{
+		[HarmonyPatch(typeof(FVRQuickBeltSlot), "MoveContents")]
+		[HarmonyPrefix]
+		private static bool MoveContents(FVRQuickBeltSlot __instance)
+		{
+			return !BagItem.IsFloating(__instance.CurObject);
+		}
+
+		[HarmonyPatch(typeof(FVRQuickBeltSlot), "MoveContentsInstant")]
+		[HarmonyPrefix]
+		private static bool MoveContentsInstant(FVRQuickBeltSlot __instance)
+		{
+			return !BagItem.IsFloating(__instance.CurObject);
+		}
+
+		[HarmonyPatch(typeof(FVRQuickBeltSlot), "MoveContentsCheap")]
+		[HarmonyPrefix]
+		private static bool MoveContentsCheap(FVRQuickBeltSlot __instance)
+		{
+			return !BagItem.IsFloating(__instance.CurObject);
+		}
+
+		[HarmonyPatch(typeof(FVRQuickBeltSlot), "IsPointInsideMe")]
+		[HarmonyPrefix]
+		private static bool IsPointInsideMe(FVRQuickBeltSlot __instance, ref bool __result)
+		{
+			if (!BagItem.IsBagSlot(__instance)) return true;
+			__result = false; // a bag's own slot: no hand reaches it
+			return false;
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "ConfigureFromFlagDic")]
+		[HarmonyPrefix]
+		private static void ConfigureFromFlagDic(FVRPhysicalObject __instance)
+		{
+			try { BagItem.Of(__instance); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "ToggleQuickbeltState")]
+		[HarmonyPrefix]
+		private static void ToggleQuickbeltState(FVRPhysicalObject __instance)
+		{
+			try { BagItem.Of(__instance); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+
+		[HarmonyPatch(typeof(FVRFireArmAttachment), "DetachFromMount")]
+		[HarmonyPostfix]
+		private static void DetachFromMount(FVRFireArmAttachment __instance)
+		{
+			BagItem.Detached(__instance);
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "SetQuickBeltSlot")]
+		[HarmonyPostfix]
+		private static void SetQuickBeltSlot(FVRPhysicalObject __instance)
+		{
+			BagItem.AfterSetSlot(__instance);
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "BeginInteraction")]
+		[HarmonyPostfix]
+		private static void BeginInteraction(FVRPhysicalObject __instance)
+		{
+			BagItem.Grabbed(__instance);
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "BeginInteraction")]
+		[HarmonyPrefix]
+		private static void BeforeBeginInteraction(FVRPhysicalObject __instance, FVRViveHand hand)
+		{
+			try { BagItem.Grabbing(__instance, hand); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+
+		// The grab laser (and the flick that pulls an item over): the game puts the item's grip at the hand first, then calls
+		// BeginInteraction. A bag is held its own way then (BagItem.Grabbing, 1.3.3-a21)
+		[HarmonyPatch(typeof(FVRViveHand), "RetrieveObject")]
+		[HarmonyPrefix]
+		private static void BeforeRetrieveObject(FVRPhysicalObject __0)
+		{
+			BagItem.Retrieving = __0;
+		}
+
+		[HarmonyPatch(typeof(FVRViveHand), "RetrieveObject")]
+		[HarmonyFinalizer]
+		private static Exception AfterRetrieveObject(Exception __exception)
+		{
+			BagItem.Retrieving = null;
+			return __exception;
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "EndInteraction")]
+		[HarmonyPrefix]
+		private static void BeforeEndInteraction(FVRPhysicalObject __instance)
+		{
+			BagItem.Releasing(__instance);
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "EndInteraction")]
+		[HarmonyPostfix]
+		private static void AfterEndInteraction(FVRPhysicalObject __instance)
+		{
+			try { BagItem.Released(__instance); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+	}
+
+	/// <summary>
+	/// Loadouts and items saved with the item spawner: what a bag holds goes into the save with it, and comes back with it
+	/// (BagCopy.cs). A save of one item in the spawner's hand-held mode does not go through FindAndScanObjectsOnPlinth: the button.
+	/// </summary>
+	internal static class BagCopyPatches
+	{
+		[HarmonyPatch(typeof(FVRPhysicalObject), "ConfigureFromFlagDic")]
+		[HarmonyPostfix]
+		private static void AfterConfigureFromFlagDic(FVRPhysicalObject __instance, Dictionary<string, string> f)
+		{
+			try { BagCopies.Loaded(__instance, f); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: " + ex); }
+		}
+
+		[HarmonyPatch(typeof(FVRPhysicalObject), "GetFlagDic")]
+		[HarmonyPostfix]
+		private static void AfterGetFlagDic(FVRPhysicalObject __instance, Dictionary<string, string> __result)
+		{
+			try { BagCopies.Saving(__instance, __result); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Bags: a bag's contents could not be saved with it: " + ex); }
+		}
+
+		[HarmonyPatch(typeof(VaultSystem), "FindAndScanObjectsInQuickbelt")]
+		[HarmonyPrefix]
+		private static void BeforeScanQuickbelt() { BagCopies.BeginScan(); }
+
+		[HarmonyPatch(typeof(VaultSystem), "FindAndScanObjectsInQuickbelt")]
+		[HarmonyFinalizer]
+		private static Exception AfterScanQuickbelt(Exception __exception)
+		{
+			BagCopies.EndScan();
+			return __exception;
+		}
+
+		[HarmonyPatch(typeof(VaultSystem), "FindAndScanObjectsOnPlinth")]
+		[HarmonyPrefix]
+		private static void BeforeScanPlinth() { BagCopies.BeginScan(); }
+
+		[HarmonyPatch(typeof(VaultSystem), "FindAndScanObjectsOnPlinth")]
+		[HarmonyFinalizer]
+		private static Exception AfterScanPlinth(Exception __exception)
+		{
+			BagCopies.EndScan();
+			return __exception;
+		}
+
+		[HarmonyPatch(typeof(ItemSpawnerV2_VaultFileDetails), "BtnEditScanTableClicked")]
+		[HarmonyPrefix]
+		private static void BeforeScanTable() { BagCopies.BeginScan(); }
+
+		[HarmonyPatch(typeof(ItemSpawnerV2_VaultFileDetails), "BtnEditScanTableClicked")]
+		[HarmonyFinalizer]
+		private static Exception AfterScanTable(Exception __exception)
+		{
+			BagCopies.EndScan();
+			return __exception;
 		}
 	}
 }

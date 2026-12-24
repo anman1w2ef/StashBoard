@@ -85,6 +85,16 @@ namespace StashBoard
 		public float GunMinLongCm = 14f;
 		public float GunMinShortCm = 0f;
 		public float GunMinAreaCm2 = 162f;
+		// Bags take more cells than their size needs, about halfway to what they would take in Escape from Tarkov (the user, a74):
+		// one cell per BagCellCm (0 = off: as other items), and BagLongPlus / BagShortPlus of a cell, rounded, no more than
+		// BagMaxLong x BagMaxShort (it goes upright onto a new board). Close to the sample mod's seven, 2x3 ... 5x6. Only the bag's
+		// body counts, not its straps (BagShape, a75). A pouch takes 2x2. A bag's definition can force
+		// other cells, past all these rules (StashW, StashH).
+		public float BagCellCm = 15f;
+		public float BagLongPlus = 0.45f;
+		public float BagShortPlus = 0.85f;
+		public int BagMaxLong = 6;
+		public int BagMaxShort = 5;
 		public int DefaultW = 1;
 		public int DefaultH = 1;
 		public List<SizeRule> Rules = new List<SizeRule>();
@@ -126,7 +136,8 @@ namespace StashBoard
 	{
 		public const int CurrentFormat = 9;
 		// Bumped when the default sizing changes: stored items are measured again once, without keeping their old footprint
-		public const int RulesRevision = 6;
+		public const int RulesRevision = 10;
+		private const int RevisionForAll = 6; // 7 ~ 10 changed the bags only: other items measured with 6 stay as they are
 
 		private SizeRuleFile _file;
 		private readonly Dictionary<string, SizeOverride> _overrides = new Dictionary<string, SizeOverride>();
@@ -245,6 +256,76 @@ namespace StashBoard
 			SizeOverride o;
 			if (itemId != null && _overrides.TryGetValue(itemId, out o) && !string.IsNullOrEmpty(o.Face)) return o.Face;
 			return null;
+		}
+
+		/// <summary>The stored item has to be measured again: older rules than those that apply to it now, or its bag definition changed.</summary>
+		public static bool IsOld(StashEntry e)
+		{
+			if (e.SizeRev < RevisionForAll) return true;
+			BagDef d = ForcedDef(e.ItemID);
+			if (d == null) return e.SizeRev < RulesRevision && IsBag(e.ItemID, null); // also one whose cells are no longer forced (RevisionFor)
+			return Mathf.Max(e.W, e.H) != Mathf.Max(d.StashW, d.StashH) || Mathf.Min(e.W, e.H) != Mathf.Min(d.StashW, d.StashH);
+		}
+
+		/// <summary>
+		/// The SizeRev of an item measured now. A bag whose cells its definition forces keeps an older one, so that it is measured
+		/// again when the bag mod sets it back to automatic (1.4.0-a77).
+		/// </summary>
+		public static int RevisionFor(string itemId)
+		{
+			return ForcedDef(itemId) != null ? RevisionForAll : RulesRevision;
+		}
+
+		/// <summary>The definition that forces this item's cells; null: none, or the player's own size in sizes.json wins.</summary>
+		private static BagDef ForcedDef(string itemId)
+		{
+			BagDef d = Bags.DefOfId(itemId);
+			if (d == null || d.StashW <= 0 || d.StashH <= 0) return null;
+			SizeOverride o;
+			SizeRules r = StashBoardPlugin.Sizes;
+			return r != null && r._overrides.TryGetValue(itemId, out o) && o.W > 0 && o.H > 0 ? null : d;
+		}
+
+		/// <summary>
+		/// A bag, for its cells: a bag definition names it, or it is a backpack of the game or a mod. Mods fill in the FVRObject's
+		/// Category in many ways (Arpy's: Tool, Danny's: an unknown number), but they are all under Backpack in the item spawner. So are
+		/// chest rigs and helmets (Meats_Rigs): BagShape.IsRig tells them from bags once one was measured.
+		/// </summary>
+		internal static bool IsBag(string itemId, FVRObject obj)
+		{
+			if (string.IsNullOrEmpty(itemId)) return false;
+			if (Bags.DefOfId(itemId) != null) return true;
+			if (obj == null && (IM.OD == null || !IM.OD.TryGetValue(itemId, out obj))) return false;
+			if (obj == null) return false;
+			if (obj.Category == FVRObject.ObjectCategory.Backpack) return true;
+			string sid = !string.IsNullOrEmpty(obj.SpawnedFromId) && IM.HasSpawnedID(obj.SpawnedFromId) ? obj.SpawnedFromId : itemId;
+			ItemSpawnerID s = IM.HasSpawnedID(sid) ? IM.GetSpawnerID(sid) : null;
+			return s != null && s.SubCategory == ItemSpawnerID.ESubCategory.Backpack;
+		}
+
+		private const int PouchCells = 2; // a pouch: 2x2 (the user, a72)
+
+		/// <summary>A bag's cells, from what its size alone needs (longCells x shortCells). See BagCellCm.</summary>
+		private void BagCells(BagDef d, float longCm, float shortCm, ref int longCells, ref int shortCells, ref string source)
+		{
+			if (d != null && d.StashW > 0 && d.StashH > 0)
+			{
+				longCells = Mathf.Min(BagDef.MaxCells, Mathf.Max(d.StashW, d.StashH));
+				shortCells = Mathf.Min(BagDef.MaxCells, Mathf.Min(d.StashW, d.StashH));
+				source += " (bag: forced by its definition)";
+			}
+			else if (d != null && d.Pouch)
+			{
+				longCells = Mathf.Max(longCells, PouchCells);
+				shortCells = Mathf.Max(shortCells, PouchCells);
+				source += " (pouch)";
+			}
+			else if (_file.BagCellCm > 0f)
+			{
+				longCells = Mathf.Max(longCells, Mathf.Clamp(Mathf.FloorToInt(longCm / _file.BagCellCm + _file.BagLongPlus + 0.5f), 1, Mathf.Max(1, _file.BagMaxLong)));
+				shortCells = Mathf.Min(longCells, Mathf.Max(shortCells, Mathf.Clamp(Mathf.FloorToInt(shortCm / _file.BagCellCm + _file.BagShortPlus + 0.5f), 1, Mathf.Max(1, _file.BagMaxShort))));
+				source += " (bag)";
+			}
 		}
 
 		/// <summary>Cells needed to show cm centimeters at real size (each footprint loses edgeCm to the gap around its card).</summary>
@@ -366,6 +447,8 @@ namespace StashBoard
 					shortCells = Mathf.Max(shortCells, 2);
 					source += " (many rounds, short)";
 				}
+				if (obj != null && IsBag(obj.ItemID, obj) && !BagShape.IsRig(obj.ItemID))
+					BagCells(Bags.DefOfId(obj.ItemID), longCm, shortCm, ref longCells, ref shortCells, ref source);
 			}
 			w = longAlongX ? longCells : shortCells;
 			h = longAlongX ? shortCells : longCells;
@@ -384,6 +467,12 @@ namespace StashBoard
 				{
 					w = o.W; h = o.H;
 					source = "override";
+				}
+				else if (ForcedDef(obj.ItemID) != null)
+				{
+					BagDef d = ForcedDef(obj.ItemID);
+					w = Mathf.Max(d.StashW, d.StashH); h = Mathf.Min(d.StashW, d.StashH);
+					source = "forced by the bag's definition";
 				}
 				else
 				{

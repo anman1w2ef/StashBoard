@@ -49,10 +49,45 @@ namespace StashBoard
 		/// <summary>Scene save made while the board is open: add where it is (and which set / page) to the save.</summary>
 		public void AddSaveMarker(VaultFile file)
 		{
-			if (_closing || IsMini || file.Objects == null) return;
+			if (AddMarker(file)) LogSceneSave("board", "Scene save: the board is saved with it (" + Group.Name + ", page " + (_pageIndex + 1) + ")");
+		}
+
+		// The boards as they were when the scene was left (SteamVR_LoadLevel.Begin closes them): it takes a moment until the scene is
+		// gone, and a save made in it had no boards (a SafehouseProgression home, 2026-12-24: its save cassette saves whenever a hand
+		// touches it). Until the new scene is there.
+		private static VaultFile _leaving;
+
+		internal static void RememberForSceneSave()
+		{
+			if (!AnyOpen()) return; // asked twice: the first one counts
+			_leaving = new VaultFile();
+			foreach (Board b in All) if (b != null && b.IsOpen) b.AddMarker(_leaving);
+		}
+
+		internal static void AddRememberedMarkers(VaultFile file)
+		{
+			if (_leaving == null || AnyOpen() || file.Objects == null) return;
+			foreach (VaultObject o in _leaving.Objects)
+			{
+				o.Index = file.Objects.Count;
+				file.Objects.Add(o);
+			}
+			if (_leaving.Objects.Count > 0) StashBoardPlugin.Log.LogInfo("Scene save while the scene is left: " + _leaving.Objects.Count + " board(s) are saved with it, as they were.");
+		}
+
+		/// <summary>A new scene is there (Plugin.cs), before anything in it starts.</summary>
+		internal static void NewScene()
+		{
+			_leaving = null;
+			ForgetLostSpawns();
+		}
+
+		private bool AddMarker(VaultFile file)
+		{
+			if (_closing || IsMini || file.Objects == null) return false;
 			foreach (VaultObject o in file.Objects)
 				if (o != null && o.Elements != null && o.Elements.Count > 0 && o.Elements[0] != null && o.Elements[0].ObjectID == SaveMarkerId
-					&& o.Elements[0].GenericInts != null && o.Elements[0].GenericInts.Count > 3 && o.Elements[0].GenericInts[3] == _boardId) return; // this board is in it already
+					&& o.Elements[0].GenericInts != null && o.Elements[0].GenericInts.Count > 3 && o.Elements[0].GenericInts[3] == _boardId) return false; // this board is in it already
 			Vector3 p = transform.position;
 			Quaternion r = transform.rotation;
 			CultureInfo inv = CultureInfo.InvariantCulture;
@@ -90,7 +125,7 @@ namespace StashBoard
 			vo.InSlotOfElementIndex = -1;
 			vo.Elements = new List<VaultElement> { el };
 			file.Objects.Add(vo);
-			LogSceneSave("board", "Scene save: the board is saved with it (" + Group.Name + ", page " + (_pageIndex + 1) + ")");
+			return true;
 		}
 
 		private readonly HashSet<string> _saveLogged = new HashSet<string>();
@@ -225,8 +260,22 @@ namespace StashBoard
 			{
 				GameObject go = new GameObject("StashBoard");
 				Board b = go.AddComponent<Board>();
-				b.OpenAt(p);
+				try { b.OpenAt(p); }
+				catch (Exception ex)
+				{
+					StashBoardPlugin.Log.LogError("A board of the save could not be opened: " + ex);
+					b.CloseBoard();
+				}
 			}
+		}
+
+		/// <summary>The set a save names: at its place then if it still has that name (two could have the same before 1.4.0), else by name, else by place; -1: none.</summary>
+		private int SavedSet(string name, int at)
+		{
+			bool there = at >= 0 && at < Data.Groups.Count;
+			if (string.IsNullOrEmpty(name) || (there && Data.Groups[at].Name == name)) return there ? at : -1;
+			int g = Data.Groups.FindIndex(x => x.Name == name);
+			return g >= 0 ? g : there ? at : -1;
 		}
 
 		private void OpenAt(PendingOpen p)
@@ -240,16 +289,14 @@ namespace StashBoard
 			_openRot = Quaternion.LookRotation(fwd.normalized, Vector3.up);
 			transform.position = p.Pos;
 			transform.rotation = p.Rot;
-			int g = -1;
-			if (!string.IsNullOrEmpty(p.GroupName)) g = Data.Groups.FindIndex(x => x.Name == p.GroupName);
-			if (g < 0 && p.Group >= 0 && p.Group < Data.Groups.Count) g = p.Group;
+			int g = SavedSet(p.GroupName, p.Group);
 			if (g < 0) g = Data.CurrentGroup;
 			Data.CurrentGroup = g;
 			_controlsLocked = p.Locked;
 			// the side panel as it was (a save from before 1.3.2-a16 has none of it: as last used, the tab OFF)
 			Carried c = new Carried { PanelOpen = p.PanelOpen, MiniPage = p.MiniPage };
-			if (!string.IsNullOrEmpty(p.MiniSetName)) c.MiniGroup = Data.Groups.Find(x => x.Name == p.MiniSetName);
-			if (c.MiniGroup == null && p.MiniSet >= 0 && p.MiniSet < Data.Groups.Count) c.MiniGroup = Data.Groups[p.MiniSet];
+			int mg = SavedSet(p.MiniSetName, p.MiniSet);
+			if (mg >= 0) c.MiniGroup = Data.Groups[mg];
 			if (p.Tab >= ViewOff && p.Tab <= ViewAmmo) _miniView = p.Tab;
 			_carried = c;
 			try { Setup(g, p.Page); }

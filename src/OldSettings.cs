@@ -9,7 +9,7 @@ namespace StashBoard
 	/// <summary>
 	/// Entries of older settings files, read once. 1.0.x: where the board opens, its colors and vibration move to their new places;
 	/// the page sets' size and table (taken from this file when a set had none of its own) go into the stash, so every profile
-	/// shows them the same; the rest is dropped. Before 1.2.1: PERFORMANCE entries under their old names move to the new ones.
+	/// shows them the same; the rest is dropped. Before 1.2.1 and 1.4.0: PERFORMANCE entries under their old names move to the new ones.
 	/// All old entries are then taken out of the file.
 	/// </summary>
 	internal sealed class OldSettings
@@ -17,14 +17,45 @@ namespace StashBoard
 		private Dictionary<ConfigDefinition, string> _orphans;
 		private readonly Dictionary<string, string> _values = new Dictionary<string, string>(); // "Section/Key" -> value
 
+		/// <summary>
+		/// Called before the entries are bound. Modular as icons is a list from 1.4.0-a95 (OFF / FIRST TIME / ALWAYS), with what
+		/// a88 .. a94 had as Optimizer as icons in it; before it was ON / OFF, which the list would refuse.
+		/// </summary>
+		public static void OnOffToList(ConfigFile cfg)
+		{
+			try
+			{
+				Dictionary<ConfigDefinition, string> had = Orphans(cfg);
+				if (had == null) return;
+				ConfigDefinition key = new ConfigDefinition("Icons", "ModularAsIcons"), first = new ConfigDefinition("Icons", "OptimizerAsIcons");
+				string v;
+				bool always, f;
+				if (!had.TryGetValue(key, out v) && !had.TryGetValue(new ConfigDefinition("Icons", "ModularIcons"), out v)) return; // a new file
+				if (!bool.TryParse(v.Trim(), out always)) return; // is a list already
+				bool off = had.TryGetValue(first, out v) && bool.TryParse(v.Trim(), out f) && !f;
+				had[key] = (always ? ModularIconMode.Always : off ? ModularIconMode.Off : ModularIconMode.FirstTime).ToString();
+				had.Remove(first);
+			}
+			catch (Exception ex)
+			{
+				StashBoardPlugin.Log.LogWarning("Could not read the old Modular as icons of the settings file: " + ex.Message);
+			}
+		}
+
+		/// <summary>What is in the file and not bound (yet).</summary>
+		private static Dictionary<ConfigDefinition, string> Orphans(ConfigFile cfg)
+		{
+			PropertyInfo p = typeof(ConfigFile).GetProperty("OrphanedEntries", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			return p != null ? p.GetValue(cfg, null) as Dictionary<ConfigDefinition, string> : null;
+		}
+
 		/// <summary>Called right after the current entries are bound: whatever else is in the file is old.</summary>
 		public static OldSettings Take(ConfigFile cfg)
 		{
 			OldSettings o = new OldSettings();
 			try
 			{
-				PropertyInfo p = typeof(ConfigFile).GetProperty("OrphanedEntries", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				o._orphans = p != null ? p.GetValue(cfg, null) as Dictionary<ConfigDefinition, string> : null;
+				o._orphans = Orphans(cfg);
 				if (o._orphans != null)
 					foreach (KeyValuePair<ConfigDefinition, string> kv in o._orphans)
 						o._values[kv.Key.Section + "/" + kv.Key.Key] = kv.Value;
@@ -48,7 +79,8 @@ namespace StashBoard
 			o.Move("Memory", "PagesKept", StashBoardPlugin.PagesKept);
 			o.Move("Memory", "OnePerSet", StashBoardPlugin.OnePerSet);
 			o.Move("Icons", "IconFromMB", StashBoardPlugin.IconFromMB);
-			o.Move("Icons", "ModularIcons", StashBoardPlugin.ModularIcons);
+			// 1.4.0: How many -> Pages to keep
+			o.Move("Memory", "HowMany", StashBoardPlugin.PagesKept);
 			return o;
 		}
 

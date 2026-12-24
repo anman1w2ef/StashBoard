@@ -131,13 +131,17 @@ namespace StashBoard
 			ShowPage(next);
 		}
 
+		/// <summary>+PAGE: a new page right after the one shown (1.3.3-a15, the user's wish; before, always at the end).</summary>
 		private void AddPage()
 		{
-			Group.Pages.Add(new StashPage());
+			int at = Mathf.Clamp(_pageIndex + 1, 0, Group.Pages.Count);
+			Group.Pages.Insert(at, new StashPage());
+			// SIDE PAGE's saved page of this set: still the same page (boards find theirs again by the page, in FixOthers)
+			if (Data.MiniSet == _groupIndex && Data.MiniPage >= at) Data.MiniPage++;
 			SaveSoon();
 			HidePage();
-			ShowPage(Group.Pages.Count - 1);
-			FixOthers(); // their page count
+			ShowPage(at);
+			FixOthers(); // their page numbers and count
 		}
 
 		/// <summary>
@@ -150,10 +154,11 @@ namespace StashBoard
 			bool last = Group.Pages.Count <= 1;
 			if (n == 0)
 			{
-				if (last) { Flash(L("The last page cannot be deleted", "最後の1ページは削除できません")); return; }
+				if (last) { Flash(L("The last page cannot be deleted", "最後の 1 ページは削除できません")); return; }
 				int idx = _pageIndex;
 				HidePage();
 				Group.Pages.RemoveAt(idx);
+				MiniPageDeleted(idx);
 				SaveSoon();
 				ShowPage(Mathf.Min(idx, Group.Pages.Count - 1));
 				FixOthers();
@@ -163,7 +168,7 @@ namespace StashBoard
 			if (!_trashMode) { Flash(L("Page not empty (TRASH MODE deletes it with its items)", "ページが空ではありません（TRASH MODE ならアイテムごと削除できます）")); return; }
 			int page = _pageIndex;
 			string body = last
-				? L("Delete the " + n + " item(s) on this page?\n(only page: the page stays)", "このページのアイテム " + n + " 個を削除しますか？\n（最後の1ページなので、ページは残ります）")
+				? L("Delete the " + n + " item(s) on this page?\n(only page: the page stays)", "このページのアイテム " + n + " 個を削除しますか？\n（最後の 1 ページなので、ページは残ります）")
 				: L("Delete page " + (page + 1) + " and its " + n + " item(s)?", (page + 1) + " ページ目と、そのアイテム " + n + " 個を削除しますか？");
 			StashPage asked = Page;
 			OpenConfirm("DELETE", body + L("\nThe items go to DELETED (side panel).", "\nアイテムは DELETED（横のパネル）に残ります。"), "DELETE", () => DeletePageWithItems(asked, last));
@@ -180,6 +185,7 @@ namespace StashBoard
 				Flash(L("That page was deleted on another board", "そのページはほかのボードで削除されました"));
 				return;
 			}
+			if (DeletedFileBroken()) return;
 			int page = _pageIndex;
 			if (Group.Pages.Count <= 1) keepPage = true; // the only page now
 			int n = Page.Entries.Count;
@@ -191,7 +197,11 @@ namespace StashBoard
 			bool kept = AddDeleted(gone);
 			DiscardShownItems();
 			if (keepPage) Page.Entries.Clear();
-			else Group.Pages.RemoveAt(page);
+			else
+			{
+				Group.Pages.RemoveAt(page);
+				MiniPageDeleted(page);
+			}
 			SaveSoon();
 			StashBoardPlugin.Log.LogInfo("Trash: deleted " + (keepPage ? "" : "page " + (page + 1) + " of " + Group.Name + " with ") + n + " item(s).");
 			ShowPage(Mathf.Min(page, Group.Pages.Count - 1));

@@ -5,25 +5,32 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// The (?) texts of the OPTIONS window's settings, in English and Japanese (LANGUAGE), with each setting's default and, for
-	/// numbers, its range. Shown by HelpDot / UpdateHelp (Options.cs). A new setting gets a row in RowHelp, RowHelpJa and RowDefault
+	/// The help texts of the OPTIONS window's settings, in English and Japanese (LANGUAGE), with each setting's default and, for
+	/// numbers, its range. Shown by UpdateHelp (OptionRows.cs): all of it beside a name pointed at for a second, the first sentence at the window's bottom.
+	/// Short (the user, a99: most people dislike long texts): only what one does not notice by trying it. A new setting gets a row in RowHelp, RowHelpJa and RowDefault
 	/// (and RowRange for a number).
 	/// </summary>
 	public partial class Board
 	{
-		/// <summary>The (?) text of a setting: what it does, then its default and (numbers) its range.</summary>
+		/// <summary>The help text of a setting: what it does, then its default and (numbers) its range.</summary>
 		private static string HelpFor(string key)
 		{
 			string help;
 			if (!(Ja && RowHelpJa.TryGetValue(key, out help)) && !RowHelp.TryGetValue(key, out help)) return null;
-			string d;
-			if (RowDefault.TryGetValue(key, out d)) help += L("\nDefault: ", "\n初期値：") + d;
-			string[] r;
-			if (RowRange.TryGetValue(key, out r)) help += L("\nRange: " + r[0] + " ~ " + r[1] + r[2], "\n範囲：" + r[0] + "～" + r[1] + r[2]);
-			return help;
+			string more = DefaultAndRange(key, "\n");
+			return more.Length > 0 ? help + "\n" + more : help;
 		}
 
-		/// <summary>The default of each setting, added to its (?) text (as the value is shown in the window).</summary>
+		private static string DefaultAndRange(string key, string between)
+		{
+			string t = "", d;
+			if (RowDefault.TryGetValue(key, out d)) t = L("Default: ", "初期値：") + d;
+			string[] r;
+			if (RowRange.TryGetValue(key, out r)) t += (t.Length > 0 ? between : "") + L("Range: " + r[0] + " ~ " + r[1] + r[2], "範囲：" + r[0] + "～" + r[1] + (r.Length > 3 ? r[3] : r[2]));
+			return t;
+		}
+
+		/// <summary>The default of each setting, added to its help text (as the value is shown in the window).</summary>
 		private static readonly Dictionary<string, string> RowDefault = new Dictionary<string, string>
 		{
 			{ "Columns", SetDefaults.Cols.ToString() },
@@ -35,6 +42,11 @@ namespace StashBoard
 			{ "Height", -Mathf.RoundToInt(SetDefaults.TableDrop * 100f) + " cm" },
 			{ "Table toward you", Mathf.RoundToInt(SetDefaults.TableForward * 100f) + " cm" },
 			{ "Rounds per cell", "H3VR" },
+			{ "Load time per round", "0.60 s" },
+			{ "Unload time per round", "0.40 s" },
+			{ "Launcher load time", Bags.DefaultLauncherSeconds + " s" },
+			{ "Panel size", Bags.DefaultPanelSize + " %" },
+			{ "Auto-return distance", "2.0 m" },
 			{ "Pointer", "HOLD B / Y" },
 			{ "Vise", "ON" },
 			{ "Left / right", "MIDDLE" },
@@ -46,11 +58,11 @@ namespace StashBoard
 			{ "Other sets", "ON" },
 			{ "Around other sets", "0" },
 			{ "Keep pages", "ON" },
-			{ "How many", "3" },
+			{ "Pages to keep", "3" },
 			{ "Last page of each set", "ON" },
 			{ "Use icons", "ON" },
 			{ "Icons from", "150 MB" },
-			{ "Modular as icons", "OFF" },
+			{ "Modular as icons", "FIRST TIME" },
 			{ "Stats panel", "OFF" },
 			{ "MB on cards", "OFF" },
 			{ "Detailed log", "OFF" },
@@ -58,7 +70,7 @@ namespace StashBoard
 		};
 
 		/// <summary>
-		/// The smallest and largest value of each number setting (and its unit), added to its (?) text under the default. The same
+		/// The smallest and largest value of each number setting (and its unit; the fourth: in Japanese), added to its help text under the default. The same
 		/// limits are written in the settings file's descriptions (Plugin.cs) and kept where the values are changed and used.
 		/// </summary>
 		private static readonly Dictionary<string, string[]> RowRange = new Dictionary<string, string[]>
@@ -72,96 +84,109 @@ namespace StashBoard
 			{ "Table toward you", new[] { Mathf.RoundToInt(TableOffsetMin * 100f).ToString(), Mathf.RoundToInt(TableOffsetMax * 100f).ToString(), " cm" } },
 			{ "Toward you", new[] { "0", Mathf.RoundToInt(ViseOutMax * 100f).ToString(), " cm" } },
 			{ "Items at once", new[] { "1", "16", "" } },
+			{ "Load time per round", new[] { "0.00", "3.00", " s" } },
+			{ "Unload time per round", new[] { "0.00", "3.00", " s" } },
+			{ "Launcher load time", new[] { "0", Bags.MaxLauncherSeconds.ToString(), " s, \u221E", " s、\u221E" } },
+			{ "Panel size", new[] { Bags.MinPanelSize.ToString(), Bags.MaxPanelSize.ToString(), " %" } },
+			{ "Auto-return distance", new[] { "1.0", "20.0", " m" } },
 			{ "Pages around", new[] { "0", "10", "" } },
 			{ "Around other sets", new[] { "0", "10", "" } },
-			{ "How many", new[] { "1", "20", "" } },
+			{ "Pages to keep", new[] { "1", "20", "" } },
 			{ "Icons from", new[] { "0", "5000", " MB" } },
 		};
 
-		/// <summary>What each setting does: shown at the bottom of the window while its (?) is pointed at.</summary>
+		/// <summary>What each setting does. The first sentence is also shown alone: it should say what the setting is.</summary>
 		private static readonly Dictionary<string, string> RowHelp = new Dictionary<string, string>
 		{
-			// SET OPTIONS (each set has its own)
-			{ "Set", "Which set you are changing here.\nA green name in the list = the set the board shows now." },
-			{ "Columns", "Cells across. Press APPLY to use it.\nWhen shrinking, first move items out of the cells that go away." },
-			{ "Rows", "Cells down. Press APPLY to use it.\nWhen shrinking, first move items out of the cells that go away." },
-			{ "Board size", "Size of the board and its items, in 5 % steps.\nAt 100 % a cell is 20 cm. Press APPLY to use it." },
-			{ "Table", "A table under the board to put items on. Each set has its own." },
-			{ "Length", "Table length: 10 cm steps up to 2 m, 50 cm up to 5 m, then 1 m.\nAUTO (the reset button) = as long as the board." },
-			{ "Depth", "How far the table reaches toward you, in 5 cm steps." },
-			{ "Height", "Table height from the board's bottom edge (+ = higher).\nYou can also drag the clear boxes under the table's front corners." },
+			// SETS (each set has its own)
+			{ "Columns", "Cells across. Press APPLY to use it.\nBefore making it smaller, move the items out of the cells that go away." },
+			{ "Rows", "Cells down. Press APPLY to use it.\nBefore making it smaller, move the items out of the cells that go away." },
+			{ "Board size", "Size of the board and its items. Press APPLY to use it.\nAt 100 % a cell is 20 cm." },
+			{ "Table", "A table under the board to put items on." },
+			{ "Length", "Table length.\nAUTO (left end) = as long as the board." },
+			{ "Depth", "How far the table reaches toward you." },
+			{ "Height", "Table height from the board's bottom edge." },
 			{ "Table toward you", "How far in front of the board the table is." },
-			{ "Rounds per cell", "How many rounds one cell holds.\nH3VR: as many as you can hold in one hand.\nEFT LIKE: by caliber (9x19 100, 5.56 80, 12ga 25 ...).\nALL " + AmmoStacks.MaxPerSlot + ": up to " + AmmoStacks.MaxPerSlot + " of any round.\nTaking rounds out gives a handful; the rest stays." },
-			// UNIVERSAL OPTIONS (the same for all sets)
-			{ "Pointer", "How you point at items (all sets).\nHOLD B / Y: only while holding B / Y (touchpad press with classic\ncontrols), with the game's grab laser. ALWAYS: any time.\nButtons and handles always work with the normal pointer.\nPointed item: its name shows; grip takes it.\nA hand within 10 cm of an item takes it with grip too." },
-			{ "Vise", "A stand at the table's front edge for a Modular Workshop platform:\nlet the platform go on the ring to set it in; grab it to take it out.\nThe short bar in front turns it (up to 90 degrees each way).\nOne for all sets. When the board closes or the vise is turned OFF,\nthe platform and its gun are saved and come back next time.\nWith several boards open it is on one of them; when that one closes,\nit comes back on another open board." },
-			{ "Left / right", "Where the vise is, left or right of the middle.\nYou can also drag the clear cylinder under it (it clicks into the middle)." },
-			{ "Toward you", "How far the vise sticks out toward you.\nON EDGE (0 cm) = its center on the table's front edge.\nYou can also drag the small blocks at its sides." },
-			{ "Language", "Language of the (?) texts, the line at the bottom of this window,\nbutton hints and messages on the top display.\nAUTO = the PC's language. Names of buttons and settings stay English." },
+			{ "Rounds per cell", "How many rounds one cell holds.\nH3VR: one handful.\nEFT LIKE: by caliber (9x19 100, 5.56 80, 12ga 25 ...).\nALL " + AmmoStacks.MaxPerSlot + ": up to " + AmmoStacks.MaxPerSlot + " of any round." },
+			{ "Load time per round", "How long a bag's ammo panel takes to load one round (0 = at once)." },
+			{ "Launcher load time", "How long a bag's ammo panel takes to load\na single-use launcher (M72, RPG-26 ...).\n0 = at once. \u221E (right end) = cannot be loaded there." },
+			{ "Unload time per round", "How long a bag's ammo panel takes to unload one round (0 = at once)." },
+			{ "Panel size", "Size of all bags' panels and pouch windows." },
+			{ "Auto-return distance", "How far you can go from an open bag before it closes.\nLocked in the air, it is unlocked too:\na harnessed bag goes back to its slot, others fall." },
+			// GENERAL (the same for all sets)
+			{ "Pointer", "How you point at items.\nHOLD B / Y: the pointer shows while you hold B / Y\n(classic controls: touchpad press).\nALWAYS: the pointer always shows." },
+			{ "Vise", "A stand at the table's front edge for a Modular Workshop platform.\nLet the platform go on the ring to set it in; grab it to take it out.\nIt and its gun are saved. Only one board shows the vise." },
+			{ "Left / right", "Where the vise is, left or right of the middle." },
+			{ "Toward you", "How far the vise sticks out toward you." },
+			{ "Language", "Language of explanations and messages. AUTO = the PC's language.\nNames of buttons and settings stay English." },
 			// PERFORMANCE > LOADING
 			{ "Items at once", "Items loaded at the same time.\nMore = pages fill faster, but the game may stutter more." },
 			// PRELOAD
-			{ "Preload", "Loads nearby pages in the background so they open fast.\nThey stay in memory until the game restarts.\nStarts once the page and the vise have loaded;\npauses while the PC has less than 1 GB free." },
+			{ "Preload", "Loads nearby pages in the background so they open fast.\nThey stay in memory until the game restarts.\nPauses while the PC has less than 2 GB free." },
 			{ "Pages around", "Pages preloaded before and after the current one." },
-			{ "Other sets", "Also preloads the page each other set opens on,\nso switching sets is quick." },
-			{ "Around other sets", "With Other sets ON: pages preloaded before and after those." },
+			{ "Other sets", "Also preloads the page each other set opens on." },
+			{ "Around other sets", "Pages preloaded before and after those of the other sets." },
 			// MEMORY
-			{ "Keep pages", "Pages you leave stay ready (hidden), so going back is instant.\nThey use little extra memory." },
-			{ "How many", "How many pages you left stay ready. The oldest goes first." },
-			{ "Last page of each set", "With Keep pages ON: the page you leave when switching sets\nalso stays ready (not counted in How many)." },
+			{ "Keep pages", "Pages you leave stay ready (hidden), so going back is instant." },
+			{ "Pages to keep", "How many of the pages you left stay ready." },
+			{ "Last page of each set", "The page you leave when switching sets also stays ready.\nNot counted in Pages to keep." },
 			// ICONS
-			{ "Use icons", "Heavy items (see Icons from) show as their item spawner picture\nuntil you press one: trigger loads it, grip loads it into your hand.\nOnce loaded, it stays real until you close the game." },
-			{ "Icons from", "Items this heavy or heavier show as icons (0 = all), in 10 MB steps.\nThe whole item counts, attachments included." },
-			{ "Modular as icons", "Modular Workshop guns show as icons until you trigger\nor grip one, whatever their size (MB)." },
-			// below the tabs above
-			{ "Preset", "Sets LOADING, PRELOAD, MEMORY and ICONS at once.\nLIGHT: less memory and stutter (4 at once, no preload, 2 pages kept,\nicons from 100 MB, Modular as icons ON).\nSTANDARD: the defaults.\nFAST: pages open sooner but use more memory (16 at once,\n2 pages around (1 around other sets), 6 kept, icons from 300 MB).\nCUSTOM: lit when you changed a value yourself." },
+			{ "Use icons", "Heavy items show as a picture until you press one.\nTrigger loads it, grip loads it into your hand." },
+			{ "Icons from", "Items this heavy or heavier show as icons (0 = all).\nAttachments count too." },
+			{ "Modular as icons", "Modular Workshop guns and magazines show as icons until you press one.\nFIRST TIME: only until their parts have been read once\n(with ModulWorkshop Optimizer; without it, same as OFF).\nALWAYS: every modular gun." },
+			// at the left
+			{ "Preset", "Sets LOADING, PRELOAD, MEMORY and ICONS at once.\nLIGHT: less memory and stutter.\nSTANDARD: the defaults.\nFAST: pages open sooner, but use more memory.\nCUSTOM: your own values, as you last changed them." },
 			// DEBUG
-			{ "Stats panel", "Memory and loading figures in a panel left of the board." },
-			{ "MB on cards", "Each card shows the item's size in MB (orange = shown as an icon)\nand the memory it added when it loaded.\nWhile ON, pages load one item at a time." },
-			{ "Detailed log", "Writes more details to the log. Turn on when reporting a problem.\nAlso, every 30 s, a line about the whole game (fps, graphics card),\neven with the board closed." },
+			{ "Stats panel", "Memory and loading figures in a panel left of the board.\nThe top display also shows how far PRELOAD is." },
+			{ "MB on cards", "Each card shows the item's size in MB and the memory it added.\nOrange = shown as an icon. ( ) = about what its parts will add.\nWhile ON, pages load one item at a time." },
+			{ "Detailed log", "Writes more details to the log. Turn on when reporting a problem." },
 		};
 
 		/// <summary>RowHelp in Japanese (LANGUAGE = 日本語, or AUTO on a Japanese PC).</summary>
 		private static readonly Dictionary<string, string> RowHelpJa = new Dictionary<string, string>
 		{
-			// SET OPTIONS (セットごと)
-			{ "Set", "変更するセットを選びます。\n名前が緑色 = いまボードに表示しているセット。" },
-			{ "Columns", "横のマス数。APPLY で反映します。\n減らすときは、なくなるマスのアイテムを先に移動してください。" },
-			{ "Rows", "縦のマス数。APPLY で反映します。\n減らすときは、なくなるマスのアイテムを先に移動してください。" },
-			{ "Board size", "ボードとアイテムの大きさ（5 % 刻み）。\n100 % で1マス20 cm。APPLY で反映します。" },
-			{ "Table", "アイテムを置けるテーブルをボードの下に出します。セットごとに別々です。" },
-			{ "Length", "テーブルの長さ（2 m までは 10 cm、5 m までは 50 cm、その先は 1 m 刻み）。\nAUTO（リセットボタン）= ボードと同じ長さ。" },
-			{ "Depth", "テーブルの奥行き（手前方向、5 cm 刻み）。" },
-			{ "Height", "ボードの下端からのテーブルの高さ（+ で高く）。\nテーブル手前の両角の下にある透明な箱でも変えられます。" },
+			// SETS (セットごと)
+			{ "Columns", "横のマス数。APPLY で反映します。\n減らす前に、なくなるマスのアイテムをほかの場所へ移してください。" },
+			{ "Rows", "縦のマス数。APPLY で反映します。\n減らす前に、なくなるマスのアイテムをほかの場所へ移してください。" },
+			{ "Board size", "ボードとアイテムの大きさ。APPLY で反映します。\n100 % で 1 マス 20 cm。" },
+			{ "Table", "アイテムを置けるテーブルをボードの下に出します。" },
+			{ "Length", "テーブルの長さ。\nAUTO（左端）= ボードと同じ長さ。" },
+			{ "Depth", "テーブルの奥行き。" },
+			{ "Height", "ボードの下端からのテーブルの高さ。" },
 			{ "Table toward you", "テーブルをボードからどれだけ手前に出すか。" },
-			{ "Rounds per cell", "1マスに入る弾の数。\nH3VR：片手で持てる数まで。\nEFT LIKE：口径ごと（9x19 は100、5.56 は80、12ga は25 など）。\nALL " + AmmoStacks.MaxPerSlot + "：どの弾も" + AmmoStacks.MaxPerSlot + "発まで。\n取り出すと片手分が出て、残りはマスに残ります。" },
-			// UNIVERSAL OPTIONS (全セット共通)
-			{ "Pointer", "アイテムの指し方（全セット共通）。\nHOLD B / Y：B / Y を押している間だけ、ゲームのグラブレーザーで\n指せます（クラシック操作はタッチパッド押し込み）。ALWAYS：いつでも。\nボタンやハンドルは、どちらでも普段のポインターで使えます。\n指したアイテムは名前が出て、グリップで取れます。\n手前10 cm 以内に手を寄せても、グリップで取れます。" },
-			{ "Vise", "テーブル手前の縁に付く、Modular Workshop のプラットフォームの台。\nリングの上で離すとはまり、つかむと外れます。\n手前の短いバーで回せます（左右90度まで）。全セット共通。\nボードを閉じるか OFF にすると、載せた物は保存され次に戻ります。\nボードを複数開いているときは、そのうち1枚にだけ出ます。\nそのボードを閉じると、開いているほかのボードに出直します。" },
-			{ "Left / right", "バイスの左右の位置。\n下の透明な円柱でも動かせます（真ん中でカチッと止まります）。" },
-			{ "Toward you", "バイスを手前にどれだけ出すか。\nON EDGE（0 cm）= 中心がテーブルの手前の縁。\n横の小さなブロックでも動かせます。" },
-			{ "Language", "(?) の説明、この窓の下の一行、ボタンの説明、上の表示の\nメッセージの言語。AUTO：PC の言語。\nボタンや設定の名前は英語のままです。" },
+			{ "Rounds per cell", "1 マスに入る弾の数。\nH3VR：片手で持てる数。\nEFT LIKE：口径ごと（9x19 は 100、5.56 は 80、12ga は 25 など）。\nALL " + AmmoStacks.MaxPerSlot + "：どの弾も " + AmmoStacks.MaxPerSlot + " 発。" },
+			{ "Load time per round", "バッグの弾薬パネルで、1 発込めるのにかかる時間（0 = すぐ）。" },
+			{ "Launcher load time", "バッグの弾薬パネルで、\n使い捨てランチャー（M72、RPG-26 など）に込めるのにかかる時間。\n0 = すぐ。\u221E（右端）= そこでは込められない。" },
+			{ "Unload time per round", "バッグの弾薬パネルで、1 発抜くのにかかる時間（0 = すぐ）。" },
+			{ "Panel size", "すべてのバッグのパネルとポーチの窓の大きさ。" },
+			{ "Auto-return distance", "開いたバッグからこれ以上離れると、自動で閉じます。\n空中に固定したバッグは固定も解け、\nハーネスしてあればスロットに戻り、なければ落ちます。" },
+			// GENERAL (全セット共通)
+			{ "Pointer", "アイテムの指し方。\nHOLD B / Y：B / Y を押している間だけポインターが出ます\n（クラシック操作はタッチパッド押し込み）。\nALWAYS：いつでもポインターが出ます。" },
+			{ "Vise", "テーブル手前の縁に付く、Modular Workshop のプラットフォームの台。\nリングの上で離すとはまり、つかむと外れます。\n載せた物は銃ごと保存されます。出るのは 1 枚のボードだけです。" },
+			{ "Left / right", "バイスの左右の位置。" },
+			{ "Toward you", "バイスを手前にどれだけ出すか。" },
+			{ "Language", "説明とメッセージの言語。AUTO = PC の言語。\nボタンや設定の名前は英語のままです。" },
 			// PERFORMANCE > LOADING
 			{ "Items at once", "同時に読み込むアイテムの数。\n多いほどページが早く埋まりますが、カクつきやすくなります。" },
 			// PRELOAD
-			{ "Preload", "近くのページを裏で読み込み、早く開けるようにします。\n読み込んだ分は、ゲームを再起動するまでメモリに残ります。\nページとバイスの読み込みが終わってから始め、\nPC の空きメモリが 1 GB を切ると止まります。" },
+			{ "Preload", "近くのページを裏で読み込み、早く開けるようにします。\n読み込んだ分は、ゲームを再起動するまでメモリに残ります。\nPC の空きメモリが 2 GB を切ると止まります。" },
 			{ "Pages around", "今のページの前後、何ページまで先読みするか。" },
-			{ "Other sets", "ほかのセットを開いたときのページも先読みして、\nセットの切り替えを速くします。" },
-			{ "Around other sets", "Other sets が ON のとき、そのページの前後\n何ページまで先読みするか。" },
+			{ "Other sets", "ほかのセットを開いたときのページも先読みします。" },
+			{ "Around other sets", "ほかのセットのページの前後、何ページまで先読みするか。" },
 			// MEMORY
-			{ "Keep pages", "離れたページを隠して残し、戻ったときにすぐ表示します。\n増えるメモリはわずかです。" },
-			{ "How many", "残しておくページの数。古いものから消えます。" },
-			{ "Last page of each set", "Keep pages が ON のとき、セットを切り替えて離れたページも\n残します（How many の数には入りません）。" },
+			{ "Keep pages", "離れたページを隠して残し、戻ったときにすぐ表示します。" },
+			{ "Pages to keep", "残しておくページの数。" },
+			{ "Last page of each set", "セットを切り替えて離れたページも残します。\nPages to keep の数には入りません。" },
 			// ICONS
-			{ "Use icons", "重い（MB が大きい）アイテムを、押すまでアイテムスポナーの絵で\n表示します（Icons from 参照）。トリガーで読み込み、グリップで手に取ります。\n一度読み込んだ物は、ゲームを終えるまで実物のままです。" },
-			{ "Icons from", "この MB 以上のアイテムをアイコンで表示します（0 = すべて、10 MB 刻み）。\nアタッチメントも含めたアイテム全体で測ります。" },
-			{ "Modular as icons", "Modular Workshop の銃は、MB に関係なく、\nトリガーかグリップを押すまでアイコンで表示します。" },
-			// 下の段
-			{ "Preset", "LOADING・PRELOAD・MEMORY・ICONS をまとめて設定します。\nLIGHT：メモリとカクつきを抑えます（同時4個、先読みなし、\n残すページ2、100 MB からアイコン、Modular の銃はアイコン）。\nSTANDARD：初期値です。\nFAST：ページが早く開く代わりにメモリを多く使います\n（同時16個、前後2ページ先読み（ほかのセットは前後1ページ）、\n6ページ残す、300 MB からアイコン）。\nCUSTOM：自分で値を変えたときに光ります。" },
+			{ "Use icons", "重いアイテムを、押すまで絵で表示します。\nトリガーで読み込み、グリップで手に取ります。" },
+			{ "Icons from", "この MB 以上のアイテムをアイコンで表示します（0 = すべて）。\nアタッチメントも含みます。" },
+			{ "Modular as icons", "Modular Workshop の銃やマガジンを、押すまでアイコンで表示します。\nFIRST TIME：部品を一度読み込むまでの間だけ\n（ModulWorkshop Optimizer 用。なければ OFF と同じ）。\nALWAYS：いつも。" },
+			// 左の段
+			{ "Preset", "LOADING・PRELOAD・MEMORY・ICONS をまとめて設定します。\nLIGHT：メモリとカクつきを抑えます。\nSTANDARD：初期値です。\nFAST：ページが早く開きますが、メモリを多く使います。\nCUSTOM：最後に自分で変えた値です。" },
 			// DEBUG
-			{ "Stats panel", "メモリと読み込みの数値を、ボードの左のパネルに出します。" },
-			{ "MB on cards", "各カードに、アイテムの MB（オレンジ = アイコン表示）と、\n読み込みで増えたメモリを出します。\nON の間は、ページを1つずつ読み込みます。" },
-			{ "Detailed log", "ログに詳しい情報を書き出します。不具合の報告時に ON にしてください。\nボードを閉じていても、30 秒ごとにゲーム全体の様子\n（fps、グラフィックカード）を 1 行書きます。" },
+			{ "Stats panel", "メモリと読み込みの数値を、ボードの左のパネルに出します。\n上の表示にも、先読みの進み具合が出ます。" },
+			{ "MB on cards", "各カードに、アイテムの MB と、読み込みで増えたメモリを出します。\nオレンジ = アイコン表示。( ) = 部品で増えるおおよその量。\nON の間は、アイテムを 1 つずつ読み込みます。" },
+			{ "Detailed log", "ログに詳しい情報を書き出します。不具合の報告時に ON にしてください。" },
 		};
 	}
 }

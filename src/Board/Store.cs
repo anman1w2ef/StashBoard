@@ -21,10 +21,12 @@ namespace StashBoard
 		{
 			if (IsShownAnywhere(o)) return;
 			if (_loading) return;
-			if (CheckStorable(o) != null) return;
+			string why;
+			if (CheckStorable(o, out why) != null) return;
 			if (!IsFree(hs.X, hs.Y, hs.W, hs.H)) return;
-			if (_rules.Refuses != null && _rules.Refuses(o) != null) return;
+			if (RefusesAt(o, hs.X, hs.Y) != null) return; // the page's rules, or a bag's pouch slot's
 			if (o.transform.parent != null) return;
+			TouchWindow();
 
 			// A palmed stack bigger than a slot takes (e.g. 4 grenades where 1 fits): the rest falls out in front of the slot
 			FVRFireArmRound heldRounds = o as FVRFireArmRound;
@@ -39,10 +41,10 @@ namespace StashBoard
 					for (int i = heldRounds.ProxyRounds.Count - 1; i >= max - 1; i--)
 					{
 						FVRFireArmRound.ProxyRound p = heldRounds.ProxyRounds[i];
-						if (p != null && p.ObjectWrapper != null) ItemState.SpawnLoose(p.ObjectWrapper, spill + UnityEngine.Random.insideUnitSphere * 0.03f, transform.rotation);
+						if (p != null) ItemState.SpawnLoose(ItemState.ObjectOf(heldRounds, p), spill + UnityEngine.Random.insideUnitSphere * 0.03f, transform.rotation);
 					}
 					ItemState.TrimProxies(heldRounds, max - 1);
-					Flash((heldRounds.ObjectWrapper != null ? heldRounds.ObjectWrapper.DisplayName + ":  " + max + "  " : "") + L("(" + (count - max) + " over)", "（" + (count - max) + " 発あふれ）"));
+					Flash(NameOf(heldRounds) + ":  " + max + "  " + FellOut(count - max));
 				}
 			}
 
@@ -67,7 +69,7 @@ namespace StashBoard
 				VaultJson = JsonUtility.ToJson(vf),
 				Caliber = CaliberOf(o),
 				LongCm = hs.LongCm,
-				SizeRev = SizeRules.RulesRevision,
+				SizeRev = SizeRules.RevisionFor(o.ObjectWrapper.ItemID),
 				ShortCm = hs.ShortCm,
 				Parts = ItemState.CaptureParts(o),
 				Proxies = ItemState.CaptureProxies(o)
@@ -89,7 +91,7 @@ namespace StashBoard
 			{
 				// the data is a new one; the armed one would go off on the board (Explosives.cs): a new one is loaded in its place
 				StashBoardPlugin.Log.LogInfo("Stored " + e.DisplayName + " as a new one (it was armed); loading it.");
-				Flash(e.DisplayName + ":  " + L("stored as a new one (pin back in)", "新品として入れました（ピンが戻ります）"));
+				Flash(NameOf(e) + ":  " + L("stored as a new one (pin back in)", "新品として入れました（ピンが戻ります）"));
 				UnityEngine.Object.Destroy(o.gameObject);
 				SetSlot(e, SlotState.NotShown);
 				StartCoroutine(LoadOnDemand(e, null));
@@ -193,14 +195,26 @@ namespace StashBoard
 			return added;
 		}
 
-		private static string CheckStorable(FVRPhysicalObject o)
+		/// <summary>Why the item cannot be stored, for the player (why: for the log); null if it can.</summary>
+		private static string CheckStorable(FVRPhysicalObject o, out string why)
 		{
-			if (o == null) return "Nothing held";
-			if (o.ObjectWrapper == null) return "Cannot store (no item data)";
-			if (o.RootRigidbody == null) return "Cannot store (no rigidbody)";
-			if (!o.GetIsSaveLoadable()) return "Cannot store (not saveable)";
-			if (!IM.HasSpawnedID(o.ObjectWrapper.SpawnedFromId) && !SpawnerIdShim.CanFix(o.ObjectWrapper)) return "Cannot store (no spawner ID)";
-			return null; // a filled bag is stored with what is in it (the game's scan takes the contents along)
+			why = null;
+			if (o == null) why = "nothing held";
+			else if (o.ObjectWrapper == null) why = "no item data";
+			else if (o.RootRigidbody == null) why = "no rigidbody";
+			else if (!o.GetIsSaveLoadable()) why = "not saveable";
+			else if (!IM.HasSpawnedID(o.ObjectWrapper.SpawnedFromId) && !SpawnerIdShim.CanFix(o.ObjectWrapper)) why = "no spawner ID";
+			else return null; // a filled bag is stored with what is in it (the game's scan takes the contents along)
+			return why == "not saveable"
+				? L("Cannot be stored: the game cannot save this item", "しまえません。ゲームが保存に対応していない物です")
+				: why == "no rigidbody" ? L("Cannot be stored: it is not an item of its own", "しまえません。単体のアイテムではありません")
+				: L("Cannot be stored: the game does not know this item", "しまえません。ゲームに登録されていない物です");
+		}
+
+		/// <summary>Rounds that had no place and fell in front of the board.</summary>
+		private static string FellOut(int n)
+		{
+			return L("(" + n + " fell out)", "（" + n + " 発あふれました）");
 		}
 
 		/// <summary>What is in an item's slots (a bag's or rig's contents, also inside bags in it).</summary>
@@ -259,6 +273,8 @@ namespace StashBoard
 		/// <summary>A shown item leaves the board (taken by a hand: hand, or the hand holding it).</summary>
 		private void Detach(Displayed d, FVRViveHand hand = null)
 		{
+			if (_warnedFor != null && _warnedFor != d.Entry.Id) ForgetAsked(); // also by the game's own grab, which no board handler sees (the user, a99)
+			TouchWindow();
 			FVRFireArmRound big = d.Obj as FVRFireArmRound;
 			if (big != null && d.Entry.Proxies != null)
 			{
@@ -507,7 +523,7 @@ namespace StashBoard
 		{
 			try
 			{
-				List<string> before = ElementIds(JsonUtility.FromJson<VaultFile>(e.VaultJson));
+				List<string> before = StoredIds(e);
 				List<string> after = ElementIds(now);
 				List<string> added = new List<string>(after), removed = new List<string>(before);
 				foreach (string id in before) added.Remove(id);

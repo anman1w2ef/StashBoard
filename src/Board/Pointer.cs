@@ -10,7 +10,7 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// Pointing at the board and taking items from it (OPTIONS > UNIVERSAL OPTIONS > POINTER).
+	/// Pointing at the board and taking items from it (OPTIONS > GENERAL > POINTER).
 	/// - HOLD B / Y (default): on the grid (the items, a set's cells, the side panel's small page and DELETED list) the game's pointer does nothing;
 	///   hold the button of the game's grab laser (B / Y; touchpad press in classic controls) and its laser points there instead.
 	///   Buttons, handles and windows work with the game's pointer as always.
@@ -20,14 +20,8 @@ namespace StashBoard
 	/// </summary>
 	public partial class Board
 	{
-		private const int PointerTab = 6;        // OPTIONS > UNIVERSAL OPTIONS > POINTER
 		private const float NearReach = 0.10f;   // meters in front of an item (of the grid where there is none) a hand takes it from
 		private const float TouchReach = 0.025f; // meters from a handle's body a hand takes it from (as for grabbing a thing)
-
-		private static bool IsUniTab(int tab)
-		{
-			return tab == PointerTab || tab == ViseTab || tab == LangTab;
-		}
 
 		/// <summary>POINTER = ALWAYS: the game's own pointer works on the board (else only with the grab-laser button).</summary>
 		public static bool PointerAlways
@@ -39,30 +33,16 @@ namespace StashBoard
 			}
 		}
 
-		// ---------- OPTIONS > UNIVERSAL OPTIONS > POINTER ----------
+		// ---------- OPTIONS > GENERAL > POINTER ----------
 
-		private void BuildPointerTab(float w, float top)
+		private void PointerRow(float y)
 		{
-			float u = _ui;
-			float lx = -w / 2f + 0.06f * u;
-			float y = top;
-			RowLabel("Pointer", lx, y, HelpX * u);
-			bool always = PointerAlways;
-			string[] names = { "HOLD B / Y", "ALWAYS" };
-			float bw = 0.195f * u;
-			for (int k = 0; k < 2; k++)
+			ChoiceRow("Pointer", y, new[] { "HOLD B / Y", "ALWAYS" }, PointerAlways ? 1 : 0, 0, k =>
 			{
-				int mk = k;
-				BoardButton b = DialogButton(names[k], new Vector3((-0.025f + 0.21f * k) * u, y, -0.003f), new Vector2(bw, OptBtnH * u), () =>
-				{
-					StashBoardPlugin.Store.Data.PointerMode = mk;
-					SaveSoon();
-					ShowOptions(PointerTab);
-				}, false);
-				b.Lit = (always ? 1 : 0) == k;
-			}
-			_optMsg.text = always ? L("All sets. Items: point at them any time.", "全セット共通。アイテムはいつでも指せます。")
-				: L("All sets. Items: point at them with B / Y held.", "全セット共通。アイテムは B / Y を押して指します。");
+				StashBoardPlugin.Store.Data.PointerMode = k;
+				SaveSoon();
+				ShowOptions(GeneralTab);
+			});
 		}
 
 		// ---------- the hand right in front of the grid ----------
@@ -128,12 +108,24 @@ namespace StashBoard
 			_tooltipEntry = e;
 			_tooltipLocal = new Vector3(lp.x, lp.y, 0f);
 			_tooltipFrame = Time.frameCount;
+			if (hand.Input.TriggerDown || hand.Input.GripDown) NoteAct(hand, e.Id);
+			if (IsAmmoSlot && _miniParent != null && _miniParent.AmmoBusy && PointerOnButton(hand)) _slotAtButton = Time.frameCount;
+			else if (hand.Input.TriggerDown && IsAmmoSlot && _miniParent != null && _miniParent.AmmoBusy && _miniParent._jobPressed != Time.frameCount)
+			{
+				_miniParent.CancelAmmoJobs(L("Stopped", "止めました"), true); // the hand at the magazine being loaded: as the pointer's X (the user, a40)
+				return true;
+			}
 			if (_trashMode && hand.Input.TriggerDown)
 			{
 				DeleteEntry(e); // TRASH MODE: as with the pointer
 				return true;
 			}
 			if (hand.CurrentInteractable != null) return true;
+			if (hand.Input.TriggerDown && IsSlotPouch(e))
+			{
+				TogglePouch(e); // a pouch in a bag's pouch slot: its window (BagPanel.cs)
+				return true;
+			}
 			if (hand.Input.GripDown && _displayed.ContainsKey(e.Id))
 			{
 				_retrieveHand = hand;
@@ -141,6 +133,21 @@ namespace StashBoard
 			}
 			else if ((hand.Input.GripDown || hand.Input.TriggerDown) && _iconEntries.Contains(e.Id)) PressIcon(e, hand);
 			return true;
+		}
+
+		private int _slotAtButton = -10; // the speedloader slot: the frame a hand at it pointed at a button
+
+		/// <summary>
+		/// The hand's pointer is on a button: its trigger presses that. With the hand at the slot and the pointer on +5 beside it, one
+		/// trigger started the loading and stopped it again (the user's recording of a82).
+		/// </summary>
+		private static bool PointerOnButton(FVRViveHand hand)
+		{
+			RaycastHit hit;
+			BoardPointable part;
+			if (!BoardUnderPointer(hand, out hit, out part) || part == null || part.Kind != BoardPointable.PointKind.Button) return false;
+			BoardButton b = part.Target as BoardButton;
+			return b != null && part.Owner.Usable(b);
 		}
 
 		// ---------- the game's pointer and the grab-laser button ----------
@@ -375,8 +382,37 @@ namespace StashBoard
 			// on something it can use (an item, a button, a handle): the game's laser is blue, as on an item it can take
 			if (p.Owner.OnPointed(p, hand) && hand.BlueLaser != null && hand.RedLaser != null)
 			{
-				if (!hand.BlueLaser.activeSelf) hand.BlueLaser.SetActive(true);
-				if (hand.RedLaser.activeSelf) hand.RedLaser.SetActive(false);
+				BlueLaser(hand);
+				_blueFrame[hi] = Time.frameCount;
+				_blueHand[hi] = hand;
+			}
+		}
+
+		private static void BlueLaser(FVRViveHand hand)
+		{
+			if (!hand.BlueLaser.activeSelf) hand.BlueLaser.SetActive(true);
+			if (hand.RedLaser.activeSelf) hand.RedLaser.SetActive(false);
+		}
+
+		// The hands whose grab laser was made blue this frame (AfterHandUpdate). Another mod may set its color again after the
+		// hand's update: OpenScripts2 (2.13.2) hooks FVRViveHand.Update and, after the game's update and ours, makes it red on
+		// anything but its own parts (the user, a55: red on the board's buttons and items).
+		private static readonly int[] _blueFrame = { -1, -1 };
+		private static readonly FVRViveHand[] _blueHand = new FVRViveHand[2];
+		private static int _blueKeptFrame = -1;
+
+		/// <summary>Once a frame, after every Update (from any board's LateUpdate): the grab lasers made blue this frame stay blue.</summary>
+		private static void KeepBlueLasers()
+		{
+			int f = Time.frameCount;
+			if (_blueKeptFrame == f) return;
+			_blueKeptFrame = f;
+			for (int i = 0; i < 2; i++)
+			{
+				FVRViveHand h = _blueHand[i];
+				if (_blueFrame[i] != f || h == null || h.BlueLaser == null || h.RedLaser == null) continue;
+				if (h.GrabLaser == null || !h.GrabLaser.gameObject.activeSelf) continue;
+				BlueLaser(h);
 			}
 		}
 
@@ -538,7 +574,15 @@ namespace StashBoard
 				{
 					b.Hover = true;
 					HoverBuzz(hi, hand, b);
-					if (hand.Input.TriggerDown) Press(b, hand);
+					Vector3 pl;
+					if (_modal == ModalKind.Options && b.Renderer != null && PointerOnPlane(hand, b.Renderer.transform.position, out pl)) b.PointedAt = pl;
+					if (b.OnSlide != null)
+					{
+						// where the pointer meets the slider's own plane (the window is in front of the board: its plane would be off)
+						Vector3 sl;
+						if (hand.Input.TriggerPressed && b.Renderer != null && PointerOnPlane(hand, b.Renderer.transform.position, out sl)) Slide(b, sl, hand);
+					}
+					else if (hand.Input.TriggerDown) Press(b, hand);
 					return true;
 				}
 				return false;
@@ -554,9 +598,21 @@ namespace StashBoard
 				_tooltipEntry = pointed;
 				_tooltipLocal = hit ? hitLocal : _tooltipLocal;
 				_tooltipFrame = Time.frameCount;
+				if (hand.Input.TriggerDown || hand.Input.GripDown) NoteAct(hand, pointed.Id);
+				if (hand.Input.TriggerDown && IsAmmoSlot && _miniParent != null && _miniParent.AmmoBusy)
+				{
+					// a bag's speedloader slot while it loads / unloads: the X there stops it (the user, a38)
+					_miniParent.CancelAmmoJobs(L("Stopped", "止めました"), true);
+					return true;
+				}
 				if (_trashMode && hand.Input.TriggerDown)
 				{
 					DeleteEntry(pointed);
+					return true;
+				}
+				if (hand.Input.TriggerDown && IsSlotPouch(pointed))
+				{
+					TogglePouch(pointed); // a pouch in a bag's pouch slot: its window (BagPanel.cs)
 					return true;
 				}
 				// Grip while the name window shows: take the item out into this hand
@@ -575,8 +631,18 @@ namespace StashBoard
 			if (b.IsHandle)
 			{
 				if (hand.Input.GripDown && hi >= 0) StartDrag(hi, hand, true, hitWorld, b);
+				else if (b.Mode == HandleMode.WindowMove && hand.Input.TriggerDown && hi >= 0)
+				{
+					StartDrag(hi, hand, true, hitWorld, b); // a pouch window's bar: the trigger too
+					_dragByTrigger = _dragHand == hi;
+				}
 			}
 			else if (b.OnGrip != null && hand.Input.GripDown) Grip(b, hand);
+			else if (b.Mode == HandleMode.BagMove && hand.Input.TriggerDown && hi >= 0 && _bagGrabs.Contains(b))
+			{
+				StartDrag(hi, hand, true, hitWorld, b); // a bag's grab point: the bag moves in the panel's plane while the trigger is held
+				_dragByTrigger = _dragHand == hi;
+			}
 			else if (b.OnTake != null && hand.Input.GripDown && TakePointed(hand)) Take(b, hand, false);
 			else if (hand.Input.TriggerDown)
 			{
@@ -615,14 +681,43 @@ namespace StashBoard
 			return true;
 		}
 
+		/// <summary>Where the pointer meets the plane parallel to the board through world point at (board local).</summary>
+		private bool PointerOnPlane(FVRViveHand hand, Vector3 at, out Vector3 local)
+		{
+			local = Vector3.zero;
+			Ray ray = new Ray(hand.Input.OneEuroPointingPos, hand.Input.OneEuroPointRotation * Vector3.forward);
+			float enter;
+			if (!new Plane(transform.forward, at).Raycast(ray, out enter) || enter <= 0f || enter > LaserMaxDistance * 2f) return false;
+			local = transform.InverseTransformPoint(ray.GetPoint(enter));
+			return true;
+		}
+
 		/// <summary>Press once per frame even if both the pointer and a touching hand report it.</summary>
 		private void Press(BoardButton b, FVRViveHand hand)
 		{
 			if (b.LastPressFrame == Time.frameCount) return;
 			b.LastPressFrame = Time.frameCount;
+			NoteAct(hand, null);
+			if (_slideRow != null) CommitSlide(); // let go just now: before the button chooses another set
+			TouchWindow();
 			if (_dropdownOpen && b.Layer == 0 && b != (_ddAnchor ?? _groupButton)) CloseDropdown();
 			try { b.OnPress(); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Button " + b.Name + " failed: " + ex); }
+		}
+
+		/// <summary>A slider's track, the trigger held at lp (board local): the value there (once per frame, as Press). Each new value buzzes very lightly.</summary>
+		private void Slide(BoardButton b, Vector3 lp, FVRViveHand hand)
+		{
+			if (b.LastPressFrame == Time.frameCount) return;
+			b.LastPressFrame = Time.frameCount;
+			TouchWindow();
+			float f = Mathf.Clamp01((lp.x - (b.LocalPos.x - b.Size.x / 2f)) / Mathf.Max(0.0001f, b.Size.x));
+			_slidNew = false;
+			try { b.OnSlide(f); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Slider " + b.Name + " failed: " + ex); }
+			if (!_slidNew || Time.unscaledTime - _slidBuzzAt < 0.04f) return; // moved fast: single ticks, not one long buzz
+			_slidBuzzAt = Time.unscaledTime;
+			Buzz(hand, 3);
 		}
 
 		/// <summary>Grip on a button that stands for an item (once per frame, as Press), with an empty hand.</summary>
@@ -630,6 +725,7 @@ namespace StashBoard
 		{
 			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
 			b.LastPressFrame = Time.frameCount;
+			NoteAct(hand, null);
 			try { b.OnGrip(hand); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Grip on " + b.Name + " failed: " + ex); }
 		}
@@ -648,6 +744,7 @@ namespace StashBoard
 		{
 			if (b.LastPressFrame == Time.frameCount || hand.CurrentInteractable != null) return;
 			b.LastPressFrame = Time.frameCount;
+			NoteAct(hand, null);
 			try { b.OnTake(hand, one); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Taking rounds failed: " + ex); }
 		}

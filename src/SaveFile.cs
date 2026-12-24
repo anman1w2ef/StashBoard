@@ -2,18 +2,21 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace StashBoard
 {
 	/// <summary>
-	/// One of StashBoard's own files (stash.json, deleted.json, ammo.json): reading it when the game starts, and writing it in
+	/// One of StashBoard's own files (stash.json, deleted.json, ammo.json, bags.json): reading it when the game starts, and writing it in
 	/// the background, so the game does not wait for the disk. (Until 1.3.2-a11 each of the three had its own copy of this.)
 	/// - Writing: a new text replaces one not written yet. It goes to name.tmp first; the file it replaces stays as name.bak.
-	/// - Reading: a missing file means the game stopped between removing the old file and putting the new one in place: the
+	/// - Reading: a file another program holds at that moment (antivirus, a cloud or backup tool) is tried again for up to
+	///   RetrySecs, so a passing lock does not bring back the older .bak (1.4.0-a81). A missing file means the game stopped between removing the old file and putting the new one in place: the
 	///   .tmp is tried, then the .bak. A file that is there but cannot be read is never written over: it is moved aside
-	///   (name.corrupt-date) and the .bak is used. If it cannot even be moved, it is left alone and nothing is written to it in
-	///   this session (NoWrite); stash.json alone writes over it anyway (writeOverStuck, as it always did).
+	///   (name.corrupt-date) and the .bak is used. If it is held all that time, or cannot even be moved, it is left alone: the
+	///   .bak is shown, and nothing is written to the file in this session (NoWrite), so nothing in it can be lost.
 	/// The writing thread never logs: Poll (main thread) reports a failed write.
 	/// </summary>
 	internal sealed class SaveFile
@@ -29,18 +32,67 @@ namespace StashBoard
 
 		// ---------- reading ----------
 
-		/// <summary>The file could neither be read nor moved aside: it is left as it is, Write does nothing (see Load).</summary>
+		/// <summary>The file could not be read, nor moved aside: it is left as it is, Write does nothing (see Load).</summary>
 		public bool NoWrite { get; private set; }
+
+		/// <summary>The names of the files that are NoWrite, for the note on the board.</summary>
+		public static readonly List<string> Unread = new List<string>();
+
+		private const int RetryMs = 100;
+		private static int _waitLeft = 5000; // ms, for all the files together: a file held for good does not cost this for each
+
+		/// <summary>Another program has the file open (not: it is not there, or its text is broken).</summary>
+		private static bool IsHeld(Exception ex)
+		{
+			return (ex is IOException && !(ex is FileNotFoundException) && !(ex is DirectoryNotFoundException)) || ex is UnauthorizedAccessException;
+		}
+
+		/// <summary>Does what reads the file, again while another program holds it (until the time for that is used up; then it throws).</summary>
+		private static T Patiently<T>(string path, Func<T> read)
+		{
+			int waited = 0;
+			while (true)
+			{
+				try
+				{
+					T r = read();
+					if (waited > 0) StashBoardPlugin.Log.LogInfo(Path.GetFileName(path) + " was held by another program; read after " + waited + " ms.");
+					return r;
+				}
+				catch (Exception ex)
+				{
+					if (!IsHeld(ex) || _waitLeft <= 0) throw;
+				}
+				Thread.Sleep(RetryMs);
+				_waitLeft -= RetryMs;
+				waited += RetryMs;
+			}
+		}
+
+		/// <summary>Copies one of the files, waiting for it as Load does. Throws if it cannot.</summary>
+		public static void CopyPatiently(string from, string to)
+		{
+			Patiently(from, () => { File.Copy(from, to, true); return true; });
+		}
+
+		private void LeaveAlone(string why)
+		{
+			NoWrite = true;
+			if (!Unread.Contains(_name)) Unread.Add(_name);
+			StashBoardPlugin.Log.LogError(_name + " " + why + "; it is left as it is, and nothing is saved to it until the game is started again.");
+		}
 
 		/// <summary>
 		/// The file's contents (parse gets its text; an empty file counts as unreadable), with the fallbacks above; null if there
-		/// is nothing to read. writeOverStuck: a file that can neither be read nor moved is still written over later.
+		/// is nothing to read.
 		/// </summary>
-		public T Load<T>(Func<string, T> parse, bool writeOverStuck = false) where T : class
+		public T Load<T>(Func<string, T> parse) where T : class
 		{
-			T d = Read(FilePath, parse);
+			bool held;
+			T d = Read(FilePath, parse, out held);
 			if (d != null) return d;
-			if (!File.Exists(FilePath))
+			if (held) LeaveAlone("could not be read: another program has it open");
+			else if (!File.Exists(FilePath))
 			{
 				d = Read(FilePath + ".tmp", parse);
 				if (d != null)
@@ -52,21 +104,15 @@ namespace StashBoard
 				if (d != null) StashBoardPlugin.Log.LogWarning(_name + " was missing; loaded " + _name + ".bak.");
 				return d;
 			}
-			string corrupt = FilePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-			try
+			else
 			{
-				File.Move(FilePath, corrupt);
-				StashBoardPlugin.Log.LogError(_name + " could not be read. It was moved to " + corrupt);
-			}
-			catch (Exception ex)
-			{
-				if (!writeOverStuck)
+				string corrupt = FilePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+				try
 				{
-					NoWrite = true;
-					StashBoardPlugin.Log.LogError(_name + " could not be read or moved; it is left as it is, and nothing is saved to it in this session: " + ex.Message);
-					return null;
+					File.Move(FilePath, corrupt);
+					StashBoardPlugin.Log.LogError(_name + " could not be read. It was moved to " + corrupt);
 				}
-				StashBoardPlugin.Log.LogError(_name + " could not be read or moved: " + ex);
+				catch (Exception ex) { LeaveAlone("could not be read or moved (" + ex.Message + ")"); }
 			}
 			d = Read(FilePath + ".bak", parse);
 			if (d != null) StashBoardPlugin.Log.LogWarning("Loaded " + _name + ".bak instead.");
@@ -76,14 +122,23 @@ namespace StashBoard
 		/// <summary>One file's contents; null if it is not there, empty, or cannot be read (logged).</summary>
 		public static T Read<T>(string path, Func<string, T> parse) where T : class
 		{
+			bool held;
+			return Read(path, parse, out held);
+		}
+
+		/// <summary>held: it is there, but another program has it open.</summary>
+		private static T Read<T>(string path, Func<string, T> parse, out bool held) where T : class
+		{
+			held = false;
 			try
 			{
 				if (!File.Exists(path)) return null;
-				string json = File.ReadAllText(path);
+				string json = Patiently(path, () => File.ReadAllText(path));
 				return string.IsNullOrEmpty(json) ? null : parse(json);
 			}
 			catch (Exception ex)
 			{
+				held = IsHeld(ex);
 				StashBoardPlugin.Log.LogError("Failed to read " + path + ": " + ex.Message);
 				return null;
 			}
@@ -148,16 +203,27 @@ namespace StashBoard
 			}
 		}
 
-		/// <summary>Writes at once, on this thread: path.tmp first, the old file to path.bak, then the new one in its place.</summary>
+		[DllImport("kernel32.dll", SetLastError = true)] private static extern bool FlushFileBuffers(SafeFileHandle file);
+
+		/// <summary>
+		/// Writes at once, on this thread: path.tmp first, all of it onto the disk (else Windows may still hold it in memory when the
+		/// PC stops, and the file would be empty or half written, 1.4.0-a104); then the old file becomes path.bak, the new one takes
+		/// its place. Stopped in between, Load finds the .tmp.
+		/// </summary>
 		public static void WriteNow(string path, List<byte[]> text)
 		{
 			string tmp = path + ".tmp";
 			using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.Read, 65536))
+			{
 				foreach (byte[] b in text) fs.Write(b, 0, b.Length);
+				fs.Flush();
+				try { FlushFileBuffers(fs.SafeFileHandle); }
+				catch (Exception) { } // written all the same
+			}
 			if (File.Exists(path))
 			{
-				File.Copy(path, path + ".bak", true);
-				File.Delete(path);
+				if (File.Exists(path + ".bak")) File.Delete(path + ".bak");
+				File.Move(path, path + ".bak");
 			}
 			File.Move(tmp, path);
 		}

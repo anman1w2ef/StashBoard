@@ -19,58 +19,70 @@ namespace StashBoard
 
 		private const int PerfTab = 4;
 
-		/// <summary>PERFORMANCE (for all sets): LOADING, PRELOAD, MEMORY, ICONS and DEBUG, one settings-file section each.</summary>
-		private int _perfSub; // 0 LOADING, 1 PRELOAD, 2 MEMORY, 3 ICONS, 4 DEBUG
-		private TextMesh _optAtOnce, _optAround, _optAroundThose, _optKept, _optIconFrom;
+		private int _perfSub; // 0 LOADING, 1 MEMORY, 2 DEBUG
+		private static readonly string[] PerfPages = { "LOADING", "MEMORY", "DEBUG" };
 
-		private void BuildPerfTab(float w, float top)
+		/// <summary>
+		/// PERFORMANCE (for all sets, this mod profile): the presets and the pages at the left; the settings-file sections at the right:
+		/// LOADING and PRELOAD, MEMORY and ICONS, DEBUG.
+		/// </summary>
+		private void BuildPerfPage(float top)
 		{
-			float u = _ui;
-			string[] subNames = { "LOADING", "PRELOAD", "MEMORY", "ICONS", "DEBUG" };
-			if (_perfSub < 0 || _perfSub >= subNames.Length) _perfSub = 0;
-			Vector2 t2 = new Vector2(0.17f * u, 0.055f * u);
-			for (int k = 0; k < subNames.Length; k++)
+			float u = _ui, y = top - 0.200f * u, step = RowH * u, head = HeadStep * u;
+			_geo = SideRow;
+			_perfSub = Mathf.Clamp(_perfSub, 0, PerfPages.Length - 1);
+			// left: what to show, and the presets
+			float lx = SideL + SideW / 2f, ly = y;
+			SectionHead("SETTINGS", SideL, SideL + SideW, ly);
+			ly -= head + 0.004f * u;
+			for (int k = 0; k < PerfPages.Length; k++)
 			{
 				int id = k;
-				BoardButton sb = DialogButton(subNames[k], new Vector3((k - (subNames.Length - 1) / 2f) * 0.178f * u, top - 0.235f * u, -0.003f), t2, () => { _perfSub = id; ShowOptions(PerfTab); }, false);
-				sb.Lit = _perfSub == id;
-				FitButtonLabel(sb, t2.x * 0.9f);
+				BoardButton b = OptButton(PerfPages[k], lx, ly, SideW, ListRowH, () => { _perfSub = id; ShowOptions(PerfTab); });
+				b.Lit = _perfSub == id;
+				b.BarLeft = true;
+				ly -= (ListRowH + ListRowGap) * u;
 			}
+			ly -= 0.030f * u;
+			OptRow pr = new OptRow { Key = "Preset", Y = ly, Label = SectionHead("PRESET", SideL, SideL + SideW, ly) };
+			_optRowList.Add(pr);
+			pr.Name = HelpName(pr, lx, ly, SideW);
+			ly -= head + 0.004f * u;
+			_presetButtons = new BoardButton[4];
+			for (int k = 0; k < 4; k++)
 			{
-				List<Vector3> v = new List<Vector3>();
-				List<Color> c = new List<Color>();
-				List<int> t = new List<int>();
-				Color line = new Color(1f, 1f, 1f, 0.10f);
-				float lw = w / 2f - 0.06f * u;
-				AddQuad(v, c, t, -lw, -0.0012f * u, lw, 0.0012f * u, line, line, line, line);
-				Mesh m = OwnWindow(new Mesh());
-				ApplyMesh(m, v, c, t);
-				MakeMeshObject("SubTabLine", _modalRoot.transform, new Vector3(0f, top - 0.282f * u, -0.0015f), m, _matDlgIcon);
+				int p = k;
+				BoardButton b = RowControl(pr, OptButton(PresetNames[k], lx, ly, SideW, ListRowH, () => ApplyPreset(p)));
+				b.BarLeft = true;
+				_presetButtons[k] = b;
+				ly -= (ListRowH + ListRowGap) * u;
 			}
-			Vector2 pm = new Vector2(0.085f * u, OptBtnH * u);
-			float lx = -w / 2f + 0.06f * u;
-			float y = top - 0.335f * u;
-			float step = OptRowH * u * 1.15f;
+			UpdatePresetButtons();
+			OptMsg(L("For all sets, saved in this mod profile. Point at a setting's name for a second to read about it.", "全セット共通で、いまの mod プロファイルに保存されます。設定の名前を 1 秒指すと、説明が出ます。"));
+			Func<float, string> num = v => Mathf.RoundToInt(v).ToString();
+			float x0 = _geo.Lx, x1 = 0.50f;
 			if (_perfSub == 0)
 			{
-				OptionRow("Items at once", lx, y, pm, out _optAtOnce, () => SetItemsAtOnce(StashBoardPlugin.ItemsAtOnce.Value - 1),
-					() => SetItemsAtOnce(StashBoardPlugin.ItemsAtOnce.Value + 1), () => SetItemsAtOnce(8));
-			}
-			else if (_perfSub == 1)
-			{
-				ToggleRow("Preload", lx, y, StashBoardPlugin.Preload.Value, () =>
+				SectionHead("LOADING", x0, x1, y);
+				y -= head;
+				StepRow("Items at once", y, () => Mathf.Clamp(StashBoardPlugin.ItemsAtOnce.Value, 1, 16), v => { StashBoardPlugin.ItemsAtOnce.Value = Mathf.RoundToInt(v); UpdatePresetButtons(); },
+					1, 16, 1, 16, 1, num, 8, false);
+				y -= head;
+				SectionHead("PRELOAD", x0, x1, y);
+				y -= head;
+				bool pre = StashBoardPlugin.Preload.Value;
+				SwitchRow("Preload", y, pre, true, () =>
 				{
 					StashBoardPlugin.Preload.Value = !StashBoardPlugin.Preload.Value;
 					StartPreload(); // starts, or stops it
 					ShowOptions(PerfTab);
 				});
 				y -= step;
-				bool pre = StashBoardPlugin.Preload.Value;
 				BeginRows();
-				OptionRow("Pages around", lx, y, pm, out _optAround, () => SetPagesAround(StashBoardPlugin.PagesAround.Value - 1),
-					() => SetPagesAround(StashBoardPlugin.PagesAround.Value + 1), () => SetPagesAround(1));
+				StepRow("Pages around", y, () => Mathf.Clamp(StashBoardPlugin.PagesAround.Value, 0, 10), v => { StashBoardPlugin.PagesAround.Value = Mathf.RoundToInt(v); StartPreload(); UpdatePresetButtons(); },
+					0, 10, 0, 10, 1, num, 1, false);
 				y -= step;
-				ToggleRow("Other sets", lx, y, StashBoardPlugin.OtherSets.Value, () =>
+				SwitchRow("Other sets", y, StashBoardPlugin.OtherSets.Value, true, () =>
 				{
 					StashBoardPlugin.OtherSets.Value = !StashBoardPlugin.OtherSets.Value;
 					StartPreload();
@@ -79,13 +91,15 @@ namespace StashBoard
 				EndRows(!pre);
 				y -= step;
 				BeginRows();
-				OptionRow("Around other sets", lx, y, pm, out _optAroundThose, () => SetAroundThose(StashBoardPlugin.AroundThose.Value - 1),
-					() => SetAroundThose(StashBoardPlugin.AroundThose.Value + 1), () => SetAroundThose(0));
+				StepRow("Around other sets", y, () => Mathf.Clamp(StashBoardPlugin.AroundThose.Value, 0, 10), v => { StashBoardPlugin.AroundThose.Value = Mathf.RoundToInt(v); StartPreload(); UpdatePresetButtons(); },
+					0, 10, 0, 10, 1, num, 0, false);
 				EndRows(!pre || !StashBoardPlugin.OtherSets.Value);
 			}
-			else if (_perfSub == 2)
+			else if (_perfSub == 1)
 			{
-				ToggleRow("Keep pages", lx, y, StashBoardPlugin.KeepPages.Value, () =>
+				SectionHead("MEMORY", x0, x1, y);
+				y -= head;
+				SwitchRow("Keep pages", y, StashBoardPlugin.KeepPages.Value, true, () =>
 				{
 					StashBoardPlugin.KeepPages.Value = !StashBoardPlugin.KeepPages.Value;
 					if (!StashBoardPlugin.KeepPages.Value) OnEveryBoard(b => b.ClearKept(), false);
@@ -93,39 +107,51 @@ namespace StashBoard
 				});
 				y -= step;
 				BeginRows();
-				OptionRow("How many", lx, y, pm, out _optKept, () => SetPagesKept(StashBoardPlugin.PagesKept.Value - 1),
-					() => SetPagesKept(StashBoardPlugin.PagesKept.Value + 1), () => SetPagesKept(3));
+				StepRow("Pages to keep", y, () => Mathf.Clamp(StashBoardPlugin.PagesKept.Value, 1, 20), v =>
+				{
+					StashBoardPlugin.PagesKept.Value = Mathf.RoundToInt(v);
+					OnEveryBoard(b => b.TrimKept(), false);
+					UpdatePresetButtons();
+				}, 1, 20, 1, 20, 1, num, 3, false);
 				y -= step;
-				ToggleRow("Last page of each set", lx, y, StashBoardPlugin.OnePerSet.Value, () =>
+				SwitchRow("Last page of each set", y, StashBoardPlugin.OnePerSet.Value, true, () =>
 				{
 					StashBoardPlugin.OnePerSet.Value = !StashBoardPlugin.OnePerSet.Value;
 					if (!StashBoardPlugin.OnePerSet.Value) OnEveryBoard(b => { foreach (KeptPage kp in b._kept) kp.Pinned = false; b.TrimKept(); }, false);
 					ShowOptions(PerfTab);
 				});
 				EndRows(!StashBoardPlugin.KeepPages.Value);
-			}
-			else if (_perfSub == 3)
-			{
-				ToggleRow("Use icons", lx, y, StashBoardPlugin.UseIcons.Value, () =>
+				y -= head;
+				SectionHead("ICONS", x0, x1, y);
+				y -= head;
+				SwitchRow("Use icons", y, StashBoardPlugin.UseIcons.Value, true, () =>
 				{
 					StashBoardPlugin.UseIcons.Value = !StashBoardPlugin.UseIcons.Value;
 					ShowOptions(PerfTab);
 				});
 				y -= step;
 				BeginRows();
-				OptionRow("Icons from", lx, y, pm, out _optIconFrom, () => SetIconFrom(StashBoardPlugin.IconFromMB.Value - 10),
-					() => SetIconFrom(StashBoardPlugin.IconFromMB.Value + 10), () => SetIconFrom(150));
+				// the slider up to 1000 MB, as almost all items are below; - and + go on
+				StepRow("Icons from", y, () => Mathf.Clamp(StashBoardPlugin.IconFromMB.Value, 0, 5000), v =>
+				{
+					StashBoardPlugin.IconFromMB.Value = Mathf.RoundToInt(v);
+					OnEveryBoard(b => b.RefreshMbTexts(), true); // MB on cards: orange from this size on
+					UpdatePresetButtons();
+				}, 0, 5000, 0, 1000, 10, v => Mathf.RoundToInt(v) + " MB", 150, false);
 				EndRows(!StashBoardPlugin.UseIcons.Value); // Modular as icons works on its own
 				y -= step;
-				ToggleRow("Modular as icons", lx, y, StashBoardPlugin.ModularIcons.Value, () =>
+				ChoiceRow("Modular as icons", y, new[] { "OFF", "FIRST TIME", "ALWAYS" }, (int)StashBoardPlugin.ModularIcons.Value, (int)ModularIconMode.FirstTime, k =>
 				{
-					StashBoardPlugin.ModularIcons.Value = !StashBoardPlugin.ModularIcons.Value;
+					StashBoardPlugin.ModularIcons.Value = (ModularIconMode)k;
+					OnEveryBoard(b => b.RefreshMbTexts(), true); // MB on cards: orange
 					ShowOptions(PerfTab);
 				});
 			}
 			else
 			{
-				ToggleRow("Stats panel", lx, y, StashBoardPlugin.StatsPanel.Value, () =>
+				SectionHead("DEBUG", x0, x1, y);
+				y -= head;
+				SwitchRow("Stats panel", y, StashBoardPlugin.StatsPanel.Value, false, () =>
 				{
 					StashBoardPlugin.StatsPanel.Value = !StashBoardPlugin.StatsPanel.Value;
 					bool show = StashBoardPlugin.StatsPanel.Value;
@@ -133,54 +159,33 @@ namespace StashBoard
 					ShowOptions(PerfTab);
 				});
 				y -= step;
-				ToggleRow("MB on cards", lx, y, StashBoardPlugin.MBOnCards.Value, () =>
+				SwitchRow("MB on cards", y, StashBoardPlugin.MBOnCards.Value, false, () =>
 				{
 					StashBoardPlugin.MBOnCards.Value = !StashBoardPlugin.MBOnCards.Value;
 					OnEveryBoard(b => b.RefreshMbTexts(), true);
 					ShowOptions(PerfTab);
 				});
 				y -= step;
-				ToggleRow("Detailed log", lx, y, StashBoardPlugin.DetailedLog.Value, () =>
+				SwitchRow("Detailed log", y, StashBoardPlugin.DetailedLog.Value, false, () =>
 				{
 					StashBoardPlugin.DetailedLog.Value = !StashBoardPlugin.DetailedLog.Value;
 					ShowOptions(PerfTab);
 				});
 			}
-			string[] subMsg = Ja
-				? new[]
-				{
-					"ページを開いたときに埋まる速さです。",
-					"開く前にページを読み込んでおき、早く開けるようにします。",
-					"離れたページを、すぐ表示できる状態で残します。",
-					"重いアイテムを、必要になるまで絵で表示します。",
-					"問題を調べるための情報です。"
-				}
-				: new[]
-				{
-					"How fast a page fills when you open it.",
-					"Load pages before you open them, so they open fast.",
-					"Keep pages ready after you leave them.",
-					"Show heavy items as pictures until you need them.",
-					"Extra information, for finding problems."
-				};
-			_optMsg.text = subMsg[_perfSub] + L("\nSaved in this mod profile.", "\nいまの mod プロファイルに保存されます。");
-			_presetButtons = null;
-			if (_perfSub != 4) BuildPresetRow(w, top - 0.335f * u - 3f * step - 0.13f * u, lx);
-			UpdatePerfTexts();
 		}
 
 		// ---------- presets: LOADING, PRELOAD, MEMORY and ICONS at once (DEBUG is left as it is) ----------
 
-		private static readonly string[] PresetNames = { "LIGHT", "STANDARD", "FAST" };
-		// Items at once, Preload, Pages around, Other sets, Around other sets, Keep pages, How many, Last page of each set,
-		// Use icons, Icons from (MB), Modular as icons. STANDARD = the defaults.
+		private static readonly string[] PresetNames = { "LIGHT", "STANDARD", "FAST", "CUSTOM" };
+		// Items at once, Preload, Pages around, Other sets, Around other sets, Keep pages, Pages to keep, Last page of each set,
+		// Use icons, Icons from (MB), Modular as icons (ModularIconMode). STANDARD = the defaults.
 		private static readonly int[][] Presets =
 		{
-			new[] { 4, 0, 1, 0, 0, 1, 2, 1, 1, 100, 1 },
-			new[] { 8, 1, 1, 1, 0, 1, 3, 1, 1, 150, 0 },
-			new[] { 16, 1, 2, 1, 1, 1, 6, 1, 1, 300, 0 },
+			new[] { 4, 0, 1, 0, 0, 1, 2, 1, 1, 100, 2 },
+			new[] { 8, 1, 1, 1, 0, 1, 3, 1, 1, 150, 1 },
+			new[] { 16, 1, 2, 1, 1, 1, 6, 1, 1, 300, 1 },
 		};
-		private BoardButton[] _presetButtons; // LIGHT, STANDARD, FAST, CUSTOM (shown lit when the values match none)
+		private BoardButton[] _presetButtons; // as PresetNames; CUSTOM lit when the values match no other
 
 		private static int[] PerfValues()
 		{
@@ -189,7 +194,7 @@ namespace StashBoard
 				StashBoardPlugin.ItemsAtOnce.Value, StashBoardPlugin.Preload.Value ? 1 : 0, StashBoardPlugin.PagesAround.Value,
 				StashBoardPlugin.OtherSets.Value ? 1 : 0, StashBoardPlugin.AroundThose.Value, StashBoardPlugin.KeepPages.Value ? 1 : 0,
 				StashBoardPlugin.PagesKept.Value, StashBoardPlugin.OnePerSet.Value ? 1 : 0, StashBoardPlugin.UseIcons.Value ? 1 : 0,
-				StashBoardPlugin.IconFromMB.Value, StashBoardPlugin.ModularIcons.Value ? 1 : 0
+				StashBoardPlugin.IconFromMB.Value, (int)StashBoardPlugin.ModularIcons.Value
 			};
 		}
 
@@ -206,9 +211,23 @@ namespace StashBoard
 			return -1;
 		}
 
+		/// <summary>The values CUSTOM brings back (settings file, Preset > Custom); null if there are none, or not as many as now.</summary>
+		private static int[] CustomValues()
+		{
+			string[] s = (StashBoardPlugin.CustomPreset.Value ?? "").Split(',');
+			int[] v = new int[Presets[0].Length];
+			if (s.Length != v.Length) return null;
+			for (int i = 0; i < v.Length; i++)
+				if (!int.TryParse(s[i].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v[i])) return null;
+			v[10] = Mathf.Clamp(v[10], 0, 2);
+			return v;
+		}
+
+		/// <summary>p: 0 ~ 2 Presets, 3 the kept CUSTOM values.</summary>
 		private void ApplyPreset(int p)
 		{
-			int[] v = Presets[p];
+			int[] v = p < Presets.Length ? Presets[p] : CustomValues();
+			if (v == null) return;
 			StashBoardPlugin.ItemsAtOnce.Value = v[0];
 			StashBoardPlugin.Preload.Value = v[1] != 0;
 			StashBoardPlugin.PagesAround.Value = v[2];
@@ -219,7 +238,7 @@ namespace StashBoard
 			StashBoardPlugin.OnePerSet.Value = v[7] != 0;
 			StashBoardPlugin.UseIcons.Value = v[8] != 0;
 			StashBoardPlugin.IconFromMB.Value = v[9];
-			StashBoardPlugin.ModularIcons.Value = v[10] != 0;
+			StashBoardPlugin.ModularIcons.Value = (ModularIconMode)v[10];
 			OnEveryBoard(b =>
 			{
 				if (!StashBoardPlugin.KeepPages.Value) b.ClearKept();
@@ -232,84 +251,21 @@ namespace StashBoard
 			ShowOptions(PerfTab);
 		}
 
-		private void BuildPresetRow(float w, float y, float lx)
-		{
-			float u = _ui;
-			{
-				// a line between the tab's own settings and the presets
-				List<Vector3> v = new List<Vector3>();
-				List<Color> c = new List<Color>();
-				List<int> t = new List<int>();
-				Color line = new Color(1f, 1f, 1f, 0.10f);
-				float lw = w / 2f - 0.06f * u;
-				AddQuad(v, c, t, -lw, -0.0012f * u, lw, 0.0012f * u, line, line, line, line);
-				Mesh m = OwnWindow(new Mesh());
-				ApplyMesh(m, v, c, t);
-				MakeMeshObject("PresetLine", _modalRoot.transform, new Vector3(0f, y + 0.066f * u, -0.0015f), m, _matDlgIcon);
-			}
-			RowLabel("Preset", lx, y, HelpX * u);
-			_presetButtons = new BoardButton[4];
-			Vector2 size = new Vector2(0.13f * u, OptBtnH * u);
-			for (int k = 0; k < 4; k++)
-			{
-				int p = k;
-				float x = (-0.0575f + 0.1383f * k) * u;
-				BoardButton b = DialogButton(k < 3 ? PresetNames[k] : "CUSTOM", new Vector3(x, y, -0.003f), size, () => { if (p < 3) ApplyPreset(p); }, false);
-				FitButtonLabel(b, size.x * _modalScale * 0.86f);
-				if (k == 3) b.Disabled = true; // only shows that the values are your own
-				_presetButtons[k] = b;
-			}
-		}
-
+		/// <summary>After every change, and as the page is made. Values of your own are kept as CUSTOM (the user, a99), over the ones before.</summary>
 		private void UpdatePresetButtons()
 		{
-			if (_presetButtons == null) return;
 			int cur = CurrentPreset();
+			if (cur < 0)
+			{
+				string now = string.Join(",", Array.ConvertAll(PerfValues(), x => x.ToString(CultureInfo.InvariantCulture)));
+				if (StashBoardPlugin.CustomPreset.Value != now) StashBoardPlugin.CustomPreset.Value = now;
+			}
+			if (_presetButtons == null) return;
 			for (int k = 0; k < 4; k++) if (_presetButtons[k] != null) _presetButtons[k].Lit = k < 3 ? cur == k : cur < 0;
-		}
-
-		private void SetPagesAround(int n)
-		{
-			StashBoardPlugin.PagesAround.Value = Mathf.Clamp(n, 0, 10);
-			StartPreload();
-			UpdatePerfTexts();
-		}
-
-		private void SetAroundThose(int n)
-		{
-			StashBoardPlugin.AroundThose.Value = Mathf.Clamp(n, 0, 10);
-			StartPreload();
-			UpdatePerfTexts();
-		}
-
-		private void SetIconFrom(int mb)
-		{
-			StashBoardPlugin.IconFromMB.Value = Mathf.Clamp(mb / 10 * 10, 0, 5000);
-			OnEveryBoard(b => b.RefreshMbTexts(), true); // MB on cards: orange from this size on
-			UpdatePerfTexts();
-		}
-
-		private void SetItemsAtOnce(int n)
-		{
-			StashBoardPlugin.ItemsAtOnce.Value = Mathf.Clamp(n, 1, 16);
-			UpdatePerfTexts();
-		}
-
-		private void SetPagesKept(int n)
-		{
-			StashBoardPlugin.PagesKept.Value = Mathf.Clamp(n, 1, 20);
-			OnEveryBoard(b => b.TrimKept(), false);
-			UpdatePerfTexts();
-		}
-
-		private void UpdatePerfTexts()
-		{
-			if (_optAtOnce != null) _optAtOnce.text = Mathf.Clamp(StashBoardPlugin.ItemsAtOnce.Value, 1, 16).ToString();
-			if (_optAround != null) _optAround.text = Mathf.Clamp(StashBoardPlugin.PagesAround.Value, 0, 10).ToString();
-			if (_optAroundThose != null) _optAroundThose.text = Mathf.Clamp(StashBoardPlugin.AroundThose.Value, 0, 10).ToString();
-			if (_optKept != null) _optKept.text = Mathf.Clamp(StashBoardPlugin.PagesKept.Value, 1, 20).ToString();
-			if (_optIconFrom != null) _optIconFrom.text = Mathf.Clamp(StashBoardPlugin.IconFromMB.Value, 0, 5000) + " MB";
-			UpdatePresetButtons();
+			BoardButton own = _presetButtons[3];
+			if (own == null) return;
+			own.Disabled = CustomValues() == null; // nothing changed yet
+			if (own.Label != null) own.Label.color = own.Disabled ? Seen(new Color(0.42f, 0.43f, 0.39f, 1f)) : _presetButtons[0].Label.color;
 		}
 
 		/// <summary>The figures of the stat panel (memory, loading, preload).</summary>
@@ -454,8 +410,8 @@ namespace StashBoard
 
 		// Below this much PC memory left (RAM + page file): a warning (preload and kept pages work whatever is left)
 		private const long WarnMinFree = 2L * Perf.OneGB;
-		private float _memCheckAt, _memWarnAt;
-		private bool _memWarned; // logged once each time PC memory gets low
+		private static float _memCheckAt, _memWarnAt; // one for all boards, small ones too (until 1.4.0-a80 each wrote its own line)
+		private static bool _memWarned; // logged once each time PC memory gets low
 
 		private void MemoryWatch()
 		{

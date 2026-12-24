@@ -34,7 +34,7 @@ namespace StashBoard
 	/// </summary>
 	internal static class Ammo
 	{
-		public const int CycleRows = 5;
+		public const int CycleRows = 60; // at most, per caliber; a panel shows as many as fit, at least 5 (a69: no smaller limit, the user; a60 .. a68: 10; up to a59 always 5)
 
 		public static AmmoFile Data = new AmmoFile();
 		public static readonly StashPage SlotPage = new StashPage();
@@ -77,8 +77,8 @@ namespace StashBoard
 		{
 			if (c.Rows == null) c.Rows = new List<string>();
 			for (int i = 0; i < c.Rows.Count; i++) if (c.Rows[i] == null) c.Rows[i] = "";
-			while (c.Rows.Count < CycleRows) c.Rows.Add("");
 			if (c.Rows.Count > CycleRows) c.Rows.RemoveRange(CycleRows, c.Rows.Count - CycleRows);
+			while (c.Rows.Count > 0 && c.Rows[c.Rows.Count - 1].Length == 0) c.Rows.RemoveAt(c.Rows.Count - 1); // empty ones at the end are not kept
 		}
 
 		/// <summary>The caliber's cycle (null: none yet).</summary>
@@ -91,7 +91,7 @@ namespace StashBoard
 		public static string CycleRow(string caliber, int row)
 		{
 			AmmoCycle c = CycleOf(caliber);
-			return c != null ? c.Rows[row] : "";
+			return c != null && row < c.Rows.Count ? c.Rows[row] : "";
 		}
 
 		public static void SetCycleRow(string caliber, int row, string itemId)
@@ -101,10 +101,11 @@ namespace StashBoard
 			if (c == null)
 			{
 				c = new AmmoCycle { Caliber = caliber };
-				FixRows(c);
 				Data.Cycles.Add(c);
 			}
+			while (c.Rows.Count <= row) c.Rows.Add("");
 			c.Rows[row] = itemId ?? "";
+			FixRows(c);
 			Save();
 		}
 

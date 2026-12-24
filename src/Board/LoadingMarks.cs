@@ -23,9 +23,15 @@ namespace StashBoard
 		/// <summary>A ring 1 across, open at its tail (fading out behind its head), seen from both sides; in the accent color.</summary>
 		private Mesh SpinnerMesh()
 		{
-			if (_spinMesh != null) return _spinMesh;
+			if (_spinMesh == null) _spinMesh = SpinnerMesh(290f, 0.37f);
+			return _spinMesh;
+		}
+
+		/// <summary>Such a ring: arc degrees long, from r0 out to 0.5 (a new mesh; the AMMO slot's is thinner and shorter, AmmoPanel.cs).</summary>
+		private Mesh SpinnerMesh(float arc, float r0)
+		{
 			const int n = 36;
-			const float arc = 290f, r1 = 0.5f, r0 = 0.37f;
+			const float r1 = 0.5f;
 			Color head = Color.Lerp(_pal.Accent, Color.white, 0.3f);
 			List<Vector3> v = new List<Vector3>();
 			List<Color> c = new List<Color>();
@@ -47,10 +53,10 @@ namespace StashBoard
 				t.Add(p); t.Add(p + 1); t.Add(q + 1); // the other side
 				t.Add(p); t.Add(q + 1); t.Add(q);
 			}
-			_spinMesh = new Mesh();
-			_spinMesh.name = "StashBoardSpinner";
-			ApplyMesh(_spinMesh, v, c, t);
-			return _spinMesh;
+			Mesh m = new Mesh();
+			m.name = "StashBoardSpinner";
+			ApplyMesh(m, v, c, t);
+			return m;
 		}
 
 		private Material SpinnerMat(int queue)
@@ -109,6 +115,8 @@ namespace StashBoard
 
 		// ---------- a card while its item loads ----------
 
+		private float SpinnerSize(Slot s) { return Mathf.Min(Mathf.Min(s.W, s.H) * 0.5f, _cs * 0.6f); }
+
 		/// <summary>The ring in the middle of a card while its item is loading (SetSlot, when the card's state changes).</summary>
 		private void ShowCardLoading(Slot s, bool on)
 		{
@@ -116,7 +124,7 @@ namespace StashBoard
 			{
 				if (s.Spinner == null && s.Fill != null)
 				{
-					float d = Mathf.Min(Mathf.Min(s.W, s.H) * 0.5f, _cs * 0.6f);
+					float d = SpinnerSize(s);
 					s.Spinner = MakeSpinner(s.Fill.transform, new Vector3(0f, 0f, -0.0008f), d, QFootprint); // over the card, under its texts
 				}
 				s.LoadingSince = Time.realtimeSinceStartup;
@@ -135,16 +143,20 @@ namespace StashBoard
 
 		private string _loadSub;
 		private int _loadSubKey = -1;
+		private string _loadSubFor;
 
 		/// <summary>The top display's line for a pointed item that is loading (made again once a second).</summary>
-		private string LoadingSub(float secs)
+		private string LoadingSub(StashEntry e, float secs)
 		{
 			int n = Mathf.FloorToInt(secs);
 			int key = n * 2 + (Ja ? 1 : 0);
-			if (key != _loadSubKey || _loadSub == null)
+			if (key != _loadSubKey || _loadSub == null || _loadSubFor != e.Id)
 			{
 				_loadSubKey = key;
-				_loadSub = L("Loading...  " + n + " s", "読み込み中…  " + n + " 秒");
+				_loadSubFor = e.Id;
+				bool waits;
+				string what = LoadingWhat(e, out waits);
+				_loadSub = what + (waits ? L("Waiting...  " + n + " s", "待機中…  " + n + " 秒") : L("Loading...  " + n + " s", "読み込み中…  " + n + " 秒"));
 			}
 			return _loadSub;
 		}

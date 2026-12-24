@@ -11,7 +11,7 @@ namespace StashBoard
 {
 	/// <summary>
 	/// The cards on the grid: one per stored item, in its color, with its name (top right), caliber (bottom left), round count
-	/// (bottom right) and, with DEBUG > Memory per item, its MB (top left). Also the cells' frames.
+	/// (bottom right) and, with DEBUG > MB on cards, its MB (top left). Also the cells' frames.
 	/// </summary>
 	public partial class Board
 	{
@@ -32,16 +32,27 @@ namespace StashBoard
 			List<int> t = new List<int>();
 			float size = _cs * 0.84f;
 			float lw = Mathf.Min(_cs * 0.022f, 0.0035f);
-			Color line = _pal.CellLine;
-			Color faint = new Color(line.r, line.g, line.b, line.a * 0.35f);
+			Color line = NewCellLine;
+			Color faint = UnderCellLine;
 			Color wellTop = new Color(line.r, line.g, line.b, line.a * 0.20f), wellBot = new Color(line.r, line.g, line.b, line.a * 0.06f);
 			// One mesh holds at most 65535 vertices (about 73 per cell with round corners): big grids get chamfered corners
 			int seg = _cols * _rows * 73 > 60000 ? 1 : 5;
 			for (int r = 0; r < _rows; r++)
 				for (int col = 0; col < _cols; col++)
 				{
-					if (!_layout.Usable(col, r)) continue; // outside the compartments (a bag's, later): no cell
+					if (!_layout.Usable(col, r)) continue; // outside the compartments (a bag's): no cell
 					bool o = occ[col, r];
+					int ps = _layout.SectionOf(col, r);
+					if (IsPouchSlot(ps))
+					{
+						// a bag's pouch slot: one frame for the whole slot
+						CellRect sr = _layout.Sections[ps];
+						if (col != sr.X || r != sr.Y) continue;
+						float ssz = sr.W * _cs - (_cs - size);
+						float pz = o ? ssz * 0.55f : ssz;
+						AddRoundRect(v, c, t, FootprintCenter(sr.X, sr.Y, sr.W, sr.H), pz, pz, pz * Fillet, wellTop, wellBot, false, o ? lw * 0.7f : lw, o ? faint : line, seg);
+						continue;
+					}
 					float sz = o ? size * 0.55f : size;
 					AddRoundRect(v, c, t, FootprintCenter(col, r, 1, 1), sz, sz, sz * Fillet, wellTop, wellBot, false, o ? lw * 0.7f : lw, o ? faint : line, seg); // a frame only
 				}
@@ -54,8 +65,13 @@ namespace StashBoard
 		private float CardRadius { get { return _cs * 0.84f * Fillet; } }
 
 		/// <summary>Card colors by item category and slot state, from the selected palette.</summary>
-		private void CardColors(StashEntry e, SlotState st, out Color tl, out Color br, out Color line)
+		private void CardColors(StashEntry e, SlotState st, bool misfit, out Color tl, out Color br, out Color line)
 		{
+			if (misfit)
+			{
+				MisfitColors(out tl, out br, out line);
+				return;
+			}
 			Palette.Card card;
 			switch (st)
 			{
@@ -75,11 +91,7 @@ namespace StashBoard
 					card = _pal.ForCategory(cat);
 					break;
 			}
-			tl = card.Top; br = card.Bottom; line = card.Line;
-			// Much lighter than the palette's own strength: the item is what you look at
-			tl.a *= 0.095f;
-			br.a *= 0.095f;
-			line.a *= 0.40f;
+			NewCardColors(card, st == SlotState.Error || st == SlotState.MissingParts, _modMissing.Contains(e.Id), out tl, out br, out line);
 		}
 
 		// ---------- a card and its texts ----------
@@ -89,7 +101,7 @@ namespace StashBoard
 			Slot s;
 			if (!_slots.TryGetValue(e.Id, out s) || s.Fill == null)
 			{
-				s = new Slot();
+				s = new Slot { Id = e.Id };
 				Vector2 c = FootprintCenter(e.X, e.Y, e.W, e.H);
 				float gap = _cs * 0.12f;
 				s.W = e.W * _cs - gap;
@@ -113,7 +125,7 @@ namespace StashBoard
 					float pad = _edge / 2f + Mathf.Max(CardRadius * 0.45f, 0.012f);
 					string full = CardName(e);
 					s.Texts.Add(MakeSlotText("SlotName", new Vector3(c.x + e.W * _cs / 2f - pad, c.y + e.H * _cs / 2f - pad, s.TextZ),
-						LabelCharSize * _gu, TextAnchor.UpperRight, full, s.W - pad * 1.5f, Color.white, true));
+						LabelCharSize * _gu, TextAnchor.UpperRight, full, s.W - pad * 1.5f, CardText, true));
 				}
 				s.Pad = _edge / 2f + Mathf.Max(CardRadius * 0.45f, 0.012f);
 				s.CaliberMax = s.W - s.Pad * 1.5f;
@@ -126,22 +138,24 @@ namespace StashBoard
 				_cellsDirty = true;
 				if (StashBoardPlugin.MBOnCards.Value) RefreshMbText(e); // "+? MB" until it is measured; a kept page's items keep theirs
 			}
-			bool now = s.State != st;
+			Displayed shown;
+			bool misfit = st == SlotState.Loaded && _displayed.TryGetValue(e.Id, out shown) && shown.NeedW > 0;
+			if (misfit) _misfits.Add(e.Id); else _misfits.Remove(e.Id);
+			bool now = s.State != st || s.Misfit != misfit;
 			if (now)
 			{
 				s.State = st;
+				s.Misfit = misfit;
 				s.Vault = e.VaultJson;
 				Color tl, br, line;
-				CardColors(e, st, out tl, out br, out line);
-				if (_containerEntries.Contains(e.Id) && st == SlotState.Loaded) { tl.a = 0f; br.a = 0f; } // bags / rigs: no card color
+				CardColors(e, st, misfit, out tl, out br, out line);
+				if (!misfit && _containerEntries.Contains(e.Id) && st == SlotState.Loaded) { tl.a = 0f; br.a = 0f; } // bags / rigs: no card color
 				List<Vector3> v = new List<Vector3>();
 				List<Color> col = new List<Color>();
 				List<int> t = new List<int>();
-				float clw = Mathf.Min(_cs * 0.025f, 0.004f);
+				float clw = Mathf.Min(_cs * 0.018f, 0.003f) * (misfit ? 2f : 1f);
 				AddRoundRect(v, col, t, Vector2.zero, s.W, s.H, CardRadius, tl, br, true, clw, line);
-				float r0 = Mathf.Max(CardRadius, clw);
-				Color hi = new Color(1f, 1f, 1f, 0.10f), hi0 = new Color(1f, 1f, 1f, 0f);
-				AddQuad(v, col, t, -s.W / 2f + r0, s.H / 2f - clw - Mathf.Min(_cs * 0.06f, 0.012f), s.W / 2f - r0, s.H / 2f - clw, hi, hi, hi0, hi0);
+				if (tl.a > 0f && !misfit && st != SlotState.Error && st != SlotState.MissingParts) AddCardLight(v, col, t, s.W - clw * 2f, s.H - clw * 2f, tl);
 				ApplyMesh(s.Mesh, v, col, t);
 				ShowCardLoading(s, st == SlotState.Loading); // a turning ring while it loads
 			}
@@ -151,11 +165,14 @@ namespace StashBoard
 			if (st == SlotState.Icon) _iconEntries.Add(e.Id);
 			else
 			{
-				_iconEntries.Remove(e.Id);
+				bool wasIcon = _iconEntries.Remove(e.Id);
 				_away.Remove(e.Id);
+				if (wasIcon && !StashBoardPlugin.MBOnCards.Value) RefreshMbText(e); // only icons say it then
 				if (s.Icon != null) { Destroy(s.Icon); s.Icon = null; }
 				if (s.IconMesh != null) { Destroy(s.IconMesh); s.IconMesh = null; }
 			}
+			RefreshMissingNote(s, e);
+			RefreshCardNote(s, e);
 		}
 
 		/// <summary>Caliber in the card's lower-left corner.</summary>
@@ -165,7 +182,7 @@ namespace StashBoard
 			Vector2 c = FootprintCenter(e.X, e.Y, e.W, e.H);
 			float pad = _edge / 2f + Mathf.Max(CardRadius * 0.45f, 0.012f);
 			s.Texts.Add(MakeSlotText("SlotCaliber", new Vector3(c.x - e.W * _cs / 2f + pad, c.y - e.H * _cs / 2f + pad, s.TextZ),
-				CaliberCharSize * _gu, TextAnchor.LowerLeft, e.Caliber, s.W - pad * 1.5f, new Color(0.86f, 0.89f, 0.93f, 1f), false));
+				LabelCharSize * _gu, TextAnchor.LowerLeft, e.Caliber, s.W - pad * 1.5f, CardText, true));
 		}
 
 		/// <summary>Round count in the card's lower-right corner (it wins over the caliber on the left).</summary>
@@ -189,7 +206,7 @@ namespace StashBoard
 		/// </summary>
 		private string CornerCount(StashEntry e, out Color color)
 		{
-			color = Color.white;
+			color = CardText;
 			if (_rules.ShowFill)
 			{
 				// the AMMO tab's slot: how full it is
@@ -295,6 +312,7 @@ namespace StashBoard
 				st.Shadow = sh;
 			}
 			st.Full = full;
+			st.HomeX = localPos.x;
 			st.MaxW = maxW;
 			st.SetText(DisplayGuess(full, maxW, charSize));
 			st.FitPass = 0;
@@ -326,8 +344,8 @@ namespace StashBoard
 				float cntW = cnt != null ? InkWidth(cnt.Main, cnt.Full) * cnt.Main.characterSize * unit : 0f;
 				if (cntW > 0f) avail = Mathf.Min(avail, sl.W - 2f * sl.Pad - cntW - 0.006f);
 				avail = Mathf.Max(0.01f, avail);
-				float baseSize = CaliberCharSize * _gu;
-				float refW = InkWidth(_font, 64, FontStyle.Normal, CaliberFitRef);
+				float baseSize = LabelCharSize * _gu;
+				float refW = InkWidth(_font, 64, FontStyle.Bold, CaliberFitRef);
 				float size = refW > 0f ? Mathf.Clamp(avail / (refW * unit), baseSize * 0.6f, baseSize) : baseSize;
 				if (Mathf.Abs(cal.Main.characterSize - size) > 1e-7f) SetTextSize(cal, size);
 				cal.MaxW = avail;
@@ -341,7 +359,14 @@ namespace StashBoard
 					if (s.Main == null || s.FitPass >= 4) continue;
 					string full = s.Full ?? "";
 					if (s.Name == "SlotName" && full.IndexOf('\n') >= 0) full = FitLineCount(sl, s, full, unit);
-					string next = FitCardText(s.Main, full, s.MaxW, unit);
+					float ncs;
+					int nl;
+					bool nf;
+					ncs = 0f;
+					string next = s.Name == "SlotWarn" ? FitMessage(s.Main, LabelCharSize * _gu, full, s.MaxW, sl.H * 0.8f, unit, 0.55f, 5, out ncs, out nl, out nf) // whole (the user, a83)
+						: s.Name == "SlotState" ? FitMessage(s.Main, StateCharSize(sl), full, s.MaxW, StateTextH(sl), unit, 0.6f, 3, out ncs, out nl, out nf) // whole too (LongLoads.cs)
+						: s.Name == "SlotCaliber" ? FitCaliber(s.Main, full, s.MaxW, unit) : FitCardText(s.Main, full, s.MaxW, unit);
+					if (ncs > 0f) SetTextSize(s, ncs);
 					if (next != s.Main.text) s.SetText(next);
 					s.FitPass = 4;
 					s.FitFrame = Time.frameCount;
@@ -352,8 +377,8 @@ namespace StashBoard
 			}
 		}
 
-		// The caliber always fits at least this long a name (made smaller on small cards)
-		private const string CaliberFitRef = "5.56x45mm";
+		// The caliber always fits at least this long a name (made smaller on small cards; FitCaliber leaves out the mm)
+		private const string CaliberFitRef = "5.56x45";
 
 		/// <summary>
 		/// A stack's kinds, one per line, above the caliber / count row: made smaller (down to 70 %) to fit more lines;
@@ -376,7 +401,7 @@ namespace StashBoard
 			if (Mathf.Abs(s.Main.characterSize - size) > 1e-7f) SetTextSize(s, size);
 			if (fits >= lines.Length) return full;
 			int keep = Mathf.Max(1, fits - 1);
-			return string.Join("\n", lines, 0, keep) + "\n+" + (lines.Length - keep) + " more";
+			return string.Join("\n", lines, 0, keep) + "\n" + L("+" + (lines.Length - keep) + " more", "ほか " + (lines.Length - keep) + " 種類");
 		}
 
 		// ---------- removing cards ----------
@@ -395,6 +420,9 @@ namespace StashBoard
 			if (s.IconMesh != null) Destroy(s.IconMesh);
 			s.Icon = null;
 			s.IconMesh = null;
+			if (s.MarkMesh != null) Destroy(s.MarkMesh);
+			s.Mark = null;
+			s.MarkMesh = null;
 			s.Spinner = null; // went with the card
 			foreach (SlotText st in s.Texts) if (st.Go != null) Destroy(st.Go);
 			s.Texts.Clear();
@@ -415,9 +443,11 @@ namespace StashBoard
 			}
 			_errorEntries.Remove(id);
 			_lossyEntries.Remove(id);
+			_misfits.Remove(id);
 			_modMissing.Remove(id);
 			_iconEntries.Remove(id);
 			_away.Remove(id);
+			_later.Remove(id);
 			if (_tooltipEntry != null && _tooltipEntry.Id == id) _tooltipEntry = null;
 			_cellsDirty = true;
 		}
@@ -428,8 +458,11 @@ namespace StashBoard
 			_slots.Clear();
 			_errorEntries.Clear();
 			_lossyEntries.Clear();
+			_misfits.Clear();
 			_modMissing.Clear();
 			_iconEntries.Clear();
+			_partsLeft.Clear();
+			_later.Clear();
 			_away.Clear();
 			_tooltipEntry = null;
 			_cellsDirty = true;
@@ -443,7 +476,12 @@ namespace StashBoard
 			Slot s;
 			if (!_slots.TryGetValue(e.Id, out s)) return;
 			float z = Mathf.Min(-0.0025f, -0.0025f + (frontZ - 0.002f + 0.0025f) * 0.5f); // half way to the item's front
-			z -= 0.03f / Mathf.Max(0.01f, _scale);                                         // and 3 cm more toward you (clear of grips at the edge)
+			Displayed d;
+			_displayed.TryGetValue(e.Id, out d);
+			// 1 cm in front of the card, so that they stay on it seen from the side (up to a45 they slid out over its
+			// edge); LiftCardTexts brings those the item would hide in front of it. Else 3 cm more toward you (clear of grips at the edge).
+			if (d != null && d.PartBoxes.Count > 0) z = -0.0025f - 0.01f / Mathf.Max(0.01f, _scale);
+			else z -= 0.03f / Mathf.Max(0.01f, _scale);
 			s.TextZ = z;
 			foreach (SlotText st in s.Texts)
 			{
@@ -451,8 +489,7 @@ namespace StashBoard
 				Vector3 p = st.Go.transform.localPosition;
 				st.Go.transform.localPosition = new Vector3(p.x, p.y, z);
 			}
-			Displayed d;
-			if (_displayed.TryGetValue(e.Id, out d)) LiftCardTexts(d, s);
+			if (d != null) LiftCardTexts(d, s);
 		}
 
 		/// <summary>
@@ -503,7 +540,8 @@ namespace StashBoard
 				if (st.Go == null || st.Main == null) continue;
 				string t = st.Main.text;
 				Vector3 p = st.Go.transform.localPosition;
-				float z = s.TextZ;
+				float z = s.TextZ, was = p.x;
+				p.x = st.HomeX;
 				if (!string.IsNullOrEmpty(t))
 				{
 					float k = st.Main.characterSize * unit, w = 0f;
@@ -523,7 +561,15 @@ namespace StashBoard
 					foreach (PartBox b in d.PartBoxes)
 						if (b.Front < z && b.X1 > x0 && b.X0 < x1 && b.Y1 > y0 && b.Y0 < y1) z = Mathf.Min(z, b.Front - ahead);
 				}
-				if (Mathf.Abs(p.z - z) > 1e-5f) st.Go.transform.localPosition = new Vector3(p.x, p.y, z);
+				if (z < s.TextZ && st.Main.anchor != TextAnchor.MiddleCenter)
+				{
+					// further out it slides over the card's edge when you look from the side: moved in a little
+					TextAnchor an = st.Main.anchor;
+					bool r = an == TextAnchor.UpperRight || an == TextAnchor.MiddleRight || an == TextAnchor.LowerRight;
+					float slide = Mathf.Min((s.TextZ - z) * 0.5f, s.W * 0.12f);
+					p.x += r ? -slide : slide;
+				}
+				if (Mathf.Abs(p.z - z) > 1e-5f || Mathf.Abs(was - p.x) > 1e-5f) st.Go.transform.localPosition = new Vector3(p.x, p.y, z);
 			}
 		}
 
@@ -568,14 +614,14 @@ namespace StashBoard
 		private static readonly HashSet<string> _itemGameData = new HashSet<string>();                     // entry id: has parts from the game itself
 
 		/// <summary>Size of the mod files an item's parts come from (each file once); -1 if none is known. game: parts of the game's own.</summary>
-		private static long DataBytes(VaultFile vf, out bool game)
+		private static long DataBytes(StashEntry e, out bool game)
 		{
 			game = false;
-			if (vf == null || IM.OD == null) return -1;
+			if (IM.OD == null) return -1;
 			HashSet<string> files = new HashSet<string>();
 			long sum = 0;
 			bool any = false;
-			foreach (string id in ElementIds(vf))
+			foreach (string id in StoredIds(e))
 			{
 				FVRObject fo;
 				if (string.IsNullOrEmpty(id) || !IM.OD.TryGetValue(id, out fo) || fo == null) continue;
@@ -588,33 +634,37 @@ namespace StashBoard
 			return any ? sum : -1;
 		}
 
-		private void NoteItemData(StashEntry e, VaultFile vf)
+		private void NoteItemData(StashEntry e)
 		{
 			bool game;
-			_itemData[e.Id] = DataBytes(vf, out game);
+			_itemData[e.Id] = DataBytes(e, out game);
 			if (game) _itemGameData.Add(e.Id); else _itemGameData.Remove(e.Id);
 		}
 
-		/// <summary>"+123 MB" (memory added when it was loaded) and "data 340 MB" (its mod files); null when MB on cards is off.</summary>
+		/// <summary>
+		/// "226 MB" (its size; "~226 MB": its mod files, the whole item was never read) and "+123 MB" (memory added when it was
+		/// loaded; "not loaded", or "+? MB" until it is measured), or, not loaded yet with part files
+		/// ModulWorkshop Optimizer would read for it, "(+18 GB)" (about what those take). MB on cards off: only icons that wait
+		/// because of memory, "226 MB" and "(+18 GB)" (the user, a88); null on the others.
+		/// </summary>
 		private string MbText(StashEntry e, out Color color)
 		{
 			color = new Color(0.80f, 0.84f, 0.90f, 1f);
-			if (!StashBoardPlugin.MBOnCards.Value || _modMissing.Contains(e.Id)) return null;
-			if (!_itemData.ContainsKey(e.Id))
-			{
-				VaultFile vf = null;
-				try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
-				catch (Exception) { }
-				NoteItemData(e, vf);
-			}
-			long m, d = _itemData[e.Id];
+			if (_modMissing.Contains(e.Id)) return null;
+			bool all = StashBoardPlugin.MBOnCards.Value;
+			if (!all && (!_iconEntries.Contains(e.Id) || _away.Contains(e.Id) || _later.Contains(e.Id))) return null;
+			if ((all || e.ItemKB <= 0) && !_itemData.ContainsKey(e.Id)) NoteItemData(e);
+			long m, d;
+			if (!_itemData.TryGetValue(e.Id, out d)) d = -1;
 			bool measured = _itemMeasured.TryGetValue(e.Id, out m);
 			// first line: the size "Icons from" is compared with, the whole item (read when shown; before that, its mod files);
 			// orange when it is heavy enough to be shown as a picture
 			long size = e.ItemKB > 0 ? e.ItemKB * 1024L : Math.Max(0L, d);
-			string t = e.ItemKB > 0 ? "item " + SmallMB(size) + " MB" : d > 0 ? "files " + SmallMB(d) + " MB" : "item ?";
-			t += "\n" + (_iconEntries.Contains(e.Id) && !_away.Contains(e.Id) ? "not loaded" : measured ? "+" + SmallMB(m) + " MB" : "+? MB");
-			if (size >= HeavyLimit) color = new Color(1f, 0.58f, 0.30f, 1f);
+			string t = e.ItemKB > 0 ? SmallMB(size) + " MB" : d > 0 ? "~" + SmallMB(d) + " MB" : "? MB";
+			long parts = measured ? 0 : OptimizerParts.MemoryFor(e);
+			t += "\n" + (parts > 0 ? "(+" + AboutMB(parts) + ")" : _iconEntries.Contains(e.Id) && !_away.Contains(e.Id) ? L("not loaded", "未読み込み") : measured ? "+" + SmallMB(m) + " MB" : "+? MB");
+			if (!all) t = (size > 0 ? SmallMB(size) + " MB" : "? MB") + (parts > 0 ? "\n(+" + AboutMB(parts) + ")" : "");
+			if (size >= HeavyLimit || (parts > 0 && StashBoardPlugin.ModularIcons.Value != ModularIconMode.Off)) color = new Color(1f, 0.58f, 0.30f, 1f);
 			return t;
 		}
 
@@ -623,6 +673,13 @@ namespace StashBoard
 		{
 			double mb = bytes / (double)Budget.MB;
 			return mb < 10.0 ? mb.ToString("0.0", CultureInfo.InvariantCulture) : Math.Round(mb).ToString("0", CultureInfo.InvariantCulture);
+		}
+
+		/// <summary>An estimate: "480 MB", "1.2 GB", "18 GB".</summary>
+		private static string AboutMB(long bytes)
+		{
+			double gb = bytes / (1024.0 * Budget.MB);
+			return gb < 0.95 ? SmallMB(bytes) + " MB" : gb.ToString(gb < 9.95 ? "0.0" : "0", CultureInfo.InvariantCulture) + " GB";
 		}
 
 		/// <summary>MB on cards: the text in the card's upper-left corner (made, changed or removed); the name leaves room for it.</summary>
@@ -640,7 +697,7 @@ namespace StashBoard
 				SetNameRoom(s, 0f);
 				return;
 			}
-			float size = CaliberCharSize * _gu * 0.85f;
+			float size = LabelCharSize * _gu * 0.80f;
 			if (cur == null)
 			{
 				Vector2 c = FootprintCenter(e.X, e.Y, e.W, e.H);

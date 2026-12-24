@@ -47,7 +47,12 @@ namespace StashBoard
 			}
 			GameObject go = new GameObject("StashBoard");
 			Board b = go.AddComponent<Board>();
-			b.Open();
+			try { b.Open(); }
+			catch (Exception ex)
+			{
+				StashBoardPlugin.Log.LogError("The board could not be opened: " + ex);
+				b.CloseBoard(); // not half a board that stays
+			}
 		}
 
 		/// <summary>Closes every board (scene change, a save without boards loaded over the scene).</summary>
@@ -109,7 +114,8 @@ namespace StashBoard
 
 		/// <summary>
 		/// A board was opened: leaderboard scores are off until the next scene (Scores.cs), said on the top display in Take and
-		/// Hold; and a warning while the stash was saved by a newer StashBoard than this one (Backups.cs).
+		/// Hold; a warning while the stash was saved by a newer StashBoard than this one (Backups.cs); and which files could not be
+		/// read when the game started, so that nothing is saved to them (SaveFile.NoWrite).
 		/// </summary>
 		private void OpenedNotes()
 		{
@@ -121,6 +127,12 @@ namespace StashBoard
 			if (Backups.NewerVersion != null)
 				notes.Add(L("The stash was saved by a newer StashBoard (" + Backups.NewerVersion + "): newer data may be lost here. A copy is in StashBoard\\backups. Use the same version in every profile",
 					"倉庫は新しい StashBoard（" + Backups.NewerVersion + "）で保存されています。この版では新しいデータが消えることがあります。写しは StashBoard\\backups にあります。全プロファイルを同じ版にしてください"));
+			if (SaveFile.Unread.Count > 0)
+			{
+				string files = string.Join(", ", SaveFile.Unread.ToArray());
+				notes.Add(L(files + " could not be read when the game started (another program had it open?). Nothing is saved to it until you restart the game",
+					"ゲームの起動時に " + files + " を読み込めませんでした（ほかのソフトが開いていた可能性があります）。ゲームを起動し直すまで、このファイルには保存しません"));
+			}
 			if (notes.Count > 0) Flash(string.Join(L(" / ", " ／ "), notes.ToArray()), 10f);
 		}
 
@@ -200,7 +212,7 @@ namespace StashBoard
 			Vector3 bottomWorld = transform.TransformPoint(BottomCenterLocal());
 			Vector3 openPos = _openPos;
 			Quaternion openRot = _openRot;
-			int tab = _optTab, sel = _sizeSel, setSel = _setSel, setPage = _setPage, setTab = _setTab, uniTab = _uniTab;
+			int tab = _optTab, setSel = _setSel, setPage = _setPage;
 			bool locked = _controlsLocked;
 			List<TableRider> riders = TakeTableRiders(); // what lies on the table goes onto the new board's table
 			StashEntry viseGun;
@@ -215,9 +227,6 @@ namespace StashBoard
 			b._openPos = openPos;
 			b._openRot = openRot;
 			b._optTab = tab;
-			b._setTab = setTab;
-			b._uniTab = uniTab;
-			b._sizeSel = sel;
 			b._setSel = setSel;
 			b._setPage = setPage;
 			b._controlsLocked = locked;
@@ -229,6 +238,13 @@ namespace StashBoard
 				MiniPage = _miniGroup != null && _miniPage != null ? _miniGroup.Pages.IndexOf(_miniPage) : -1
 			};
 			try { b.Setup(g, pg); }
+			catch (Exception ex)
+			{
+				StashBoardPlugin.Log.LogError("The board could not be made again; it closes: " + ex);
+				b.AdoptVise(vise, viseGun); // stored as it closes
+				b.CloseBoard();
+				return;
+			}
 			finally { b._carried = null; }
 			b.transform.position += bottomWorld - b.transform.TransformPoint(b.BottomCenterLocal());
 			b.UpdateTablePose();
@@ -240,15 +256,29 @@ namespace StashBoard
 		public void CloseBoard()
 		{
 			if (_closing) return;
-			if (_openedAt >= 0f) LogPerf("board closed after " + (Time.unscaledTime - _openedAt).ToString("0", CultureInfo.InvariantCulture) + " s");
 			_closing = true;
-			CloseMini(); // the side panel's small page view first (its page is stored)
-			if (IsMini && _miniParent != null && _miniParent._miniBoard == this) _miniParent._miniBoard = null;
-			CloseVise(); // the platform in the vise is stored
-			SetItemsLocked(false);
-			HidePage();
-			ClearKept();
+			if (_openedAt >= 0f) ClosingStep(() => LogPerf("board closed after " + (Time.unscaledTime - _openedAt).ToString("0", CultureInfo.InvariantCulture) + " s"));
+			ClosingStep(CloseMini); // the side panel's small page view first (its page is stored)
+			ClosingStep(() => UpdateBagSlot(false)); // and the BAG slot
+			if (IsMini && _miniParent != null)
+			{
+				if (_miniParent._miniBoard == this) _miniParent._miniBoard = null;
+				if (_miniParent._bagSlotBoard == this) _miniParent._bagSlotBoard = null;
+			}
+			if (_bag != null) ClosingStep(() => _bag.PanelGone(this));
+			ClosingStep(BagBoardClosing); // a pouch window, or a bag's panel with windows (BagPanel.cs)
+			ClosingStep(CloseVise); // the platform in the vise is stored
+			ClosingStep(() => SetItemsLocked(false));
+			ClosingStep(HidePage);
+			ClosingStep(ClearKept);
 			Destroy(gameObject);
+		}
+
+		/// <summary>An error in one step does not keep the others from being done, nor the board from going away.</summary>
+		private static void ClosingStep(Action step)
+		{
+			try { step(); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("Closing a board: " + ex); }
 		}
 
 		private void OnApplicationQuit()
@@ -258,14 +288,22 @@ namespace StashBoard
 			StashBoardPlugin.Store.Quit(5000);
 			Deleted.WaitForWrites(3000);
 			Ammo.WaitForWrites(3000);
+			Bags.WaitForWrites(3000);
 		}
 
 		private void OnDestroy()
 		{
+			if (_bag != null) _bag.PanelGone(this);
+			BagBoardClosing();
 			ModNames.SaveIfChanged();
 			ClearKept();
 			All.Remove(this);
-			if (!AnyOpen()) RestorePointerReach(); // not while another board is open (or a new one replaced this one)
+			if (!AnyOpen()) // not while another board is open (or a new one replaced this one)
+			{
+				RestorePointerReach();
+				_loadedData.Clear();
+				_pausedRemovers.Clear(); // what was on the boards is stored, taken or gone
+			}
 			_loadToken++;
 			if (_closing) CloseVise();
 			else DropVise(); // destroyed without being closed (the game quits, ...)
@@ -274,7 +312,7 @@ namespace StashBoard
 			Font.textureRebuilt -= OnFontTextureRebuilt;
 			// If we are destroyed by a scene change, the shown items are being destroyed too.
 			// Their data is already in the stash, so nothing is lost.
-			foreach (HandState hs in _hands) DestroyGhost(hs);
+			foreach (HandState hs in _hands) { DestroyGhost(hs); DestroyNextRound(hs); }
 			if (_table != null) Destroy(_table);
 			DestroyVise();
 			foreach (SpawnerIdShim.Token t in _pendingShims) SpawnerIdShim.Revert(t);
@@ -305,12 +343,21 @@ namespace StashBoard
 			public List<BoardPointable> Pointables = new List<BoardPointable>();
 			// Size / direction checked against the current rules once after it was shown
 			public bool FitChecked;
+			// The cells it should take since the size rules changed, when it could not be given them (no room, or too big for the page);
+			// 0: it has what it needs. It stays loaded at its old size, on a pink card (1.4.0-a73, the user)
+			public int NeedW, NeedH;
+			public string NeedText; // what the name window and the top display say about it, made in this language:
+			public bool NeedJa;
 			// Folding stocks etc. put back (some modular parts appear a little later, so it is retried)
 			public bool PartsDone;
 			// Trigger the size of the card, attached to the item: the grab laser (B / Y) finds the item when aimed anywhere on its card
 			public GameObject CardHit;
 			// Parts of the item that were on a layer the player stands on, with their own layer (put back when taken out)
 			public List<KeyValuePair<GameObject, int>> MovedLayers = new List<KeyValuePair<GameObject, int>>();
+			// Solid colliders of the item (and of what is in its slots) made triggers while it is on the board (put back when taken out)
+			public List<Collider> MadeTriggers = new List<Collider>();
+			// What is in the item's slots (a game or mod bag, a rig), with its own size: shown as much smaller as the item (1.3.3-a12)
+			public Dictionary<FVRPhysicalObject, Vector3> ContentScales = new Dictionary<FVRPhysicalObject, Vector3>();
 			// How it was read right after it settled on the board: leaving the page saves it only if it differs from this
 			// (what the player changed). In a profile missing a modular part the gun is built differently, so comparing
 			// with the stored data would overwrite the full data with the lesser one.
@@ -335,6 +382,10 @@ namespace StashBoard
 			public List<FVRPhysicalObject> Objs;
 			public float Started; // realtimeSinceStartup
 			public bool Modular;  // a Modular Workshop gun (spawned on its own, see SpawnBlocked)
+			public long PartMemory;         // what its part files not read yet will take (NoteParts)
+			public List<string> PartFiles;  // and which they are
+			public int PartsRead;           // how many of them were read when last looked at, when that was, and when it last went up (Stalled)
+			public float PartsLookAt, ProgressAt;
 			public Board Owner;
 			public VaultFile File;          // the file given to the game's loader (MountFix finds the request by it)
 			public List<string> MountFixes; // attachments MountFix put on another mount than the stored number
@@ -364,10 +415,8 @@ namespace StashBoard
 			public Quaternion FpRot;
 			public int FpKeepW, FpKeepH, FpW, FpH;
 			public int SubW, SubH, SubCnt, SubMx;
+			public float SubLong, SubShort; // (cm)
 			public string SubSrc, SubReason;
-			// size of the held item before its ghost exists (to see whether any part of it is at the board)
-			public FVRPhysicalObject MeasuredFor;
-			public Bounds MeasuredBounds;
 			// haptics: the button last pointed at / touched (a light buzz when a new one is reached)
 			public BoardButton HoverButton;
 			public int HoverFrame = -10;
@@ -379,6 +428,7 @@ namespace StashBoard
 			// ghost
 			public FVRPhysicalObject GhostFor;
 			public Bounds GhostBounds;
+			public Vector3 GhostMiddle; // MiddleOf
 			public Bounds SizeBounds;   // what the footprint is measured from (a round alone, without the rest of its stack)
 			public int BaseW, BaseH;
 			public string StorableReason;
@@ -390,11 +440,18 @@ namespace StashBoard
 			public GameObject GhostMeshRoot;
 			public List<MeshRenderer> GhostMeshRenderers = new List<MeshRenderer>();
 			public List<Material> GhostMaterials = new List<Material>();
+			public List<Mesh> GhostMeshes = new List<Mesh>(); // copies without the item's vertex colors
 			public string SizeSource;
 			public float LongCm, ShortCm, DepthM;
 			public string HeadTitle, HeadSub; // shown in the top display while placing
+			// where one round of the held magazine would go (B / Y): its frame (RoundStacks.cs)
+			public GameObject NextRect;
+			public Mesh NextMesh;
+			public int NextW, NextH;
 			public bool OverBin;              // held over the trash bin: released = deleted
 			public bool OverAmmo;             // rounds held in front of the AMMO tab: released = into its set (AmmoStore.cs)
+			public bool AmmoNear;             // something else held there: a magazine shows if B / Y puts a round in (AmmoMarks.cs)
+			public bool Gives;                // it does (buzzed)
 			public StashEntry MergeTarget;    // a round held over a stack of the same caliber: released = added to it
 			public bool Visible;
 			public bool Valid;
@@ -410,11 +467,13 @@ namespace StashBoard
 			public MeshRenderer Renderer;
 			public Action OnPress;
 			public Action<FVRViveHand> OnGrip; // a button that stands for an item (DELETED): grip takes it into that hand
+			public Vector3 PointedAt;      // in the OPTIONS window: where it was pointed at last (board local)
+			public Action<float> OnSlide; // a slider's track: while the trigger is held on it, where (0 left ~ 1 right)
 			public Action<FVRViveHand, bool> OnTake; // a kind of round (AMMO): grip takes a handful into that hand (pointing: TakePointed), B / Y (true) one round
 			public bool IsHandle;
 			public Transform Root;   // handles: the part with its decorations (moved as one)
 			public string Hint;      // shown in the top display while pointed at / touched (icon buttons)
-			public string Help;      // window "?" buttons: shown at the window's bottom while pointed at
+			public string Help;      // a setting's name in the window: its whole text, shown beside it while pointed at
 			public Vector3 Extent;   // table controls: half size for touching
 			public Material LockedMat; // handles: look while the controls are locked
 			public HandleMode Mode;  // handles: what dragging this part does
@@ -422,6 +481,8 @@ namespace StashBoard
 			public bool Lit;         // shown "on" (trash mode, the selected page set)
 			public int Layer;        // 0 = board, 1 = drop-down list, 2 = window (options / confirm)
 			public Material Normal, HoverMat, LitMat;
+			public GameObject LitBar; // shown while it is lit (tabs, rows of a list; Look.cs)
+			public bool BarLeft;      // its bar at the left (a row of a list), not under it
 			public TextMesh Label;
 			public int LastPressFrame = -1;
 			public float Pad;        // extra hit area around the button (board local)
@@ -431,7 +492,7 @@ namespace StashBoard
 		private enum ModalKind { None, Confirm, Options }
 
 		// Handle parts: the long bars move the board along one axis, the knob in the middle turns it about that axis
-		public enum HandleMode { MoveY, MoveX, Yaw, Pitch, TableHeight, TableSlide, ViseSlide, ViseOut, ViseTurn }
+		public enum HandleMode { MoveY, MoveX, Yaw, Pitch, TableHeight, TableSlide, ViseSlide, ViseOut, ViseTurn, WindowMove, BagMove }
 
 		private enum SlotState { Loading, Loaded, Error, MissingParts, NotShown, Icon }
 
@@ -444,6 +505,7 @@ namespace StashBoard
 			public TextMesh Shadow;
 			public string Full;
 			public float MaxW;
+			public float HomeX;   // where it is across the card while no item hides it (LiftCardTexts)
 			public int FitPass;
 			public int FitFrame;
 
@@ -456,10 +518,12 @@ namespace StashBoard
 
 		private class Slot
 		{
+			public string Id;         // its item's
 			public GameObject Fill;   // the card behind the item
 			public Mesh Mesh;
 			public List<SlotText> Texts = new List<SlotText>();
 			public SlotState State;
+			public bool Misfit;      // drawn as the card of an item that could not be given its new size (Displayed.NeedW)
 			public float W, H;
 			public float CaliberMax; // width the caliber may use when no round count is shown
 			public float Pad;        // text inset from the card's edges
@@ -467,6 +531,10 @@ namespace StashBoard
 			public GameObject Icon;   // a large item not loaded (Use icons): the item spawner's picture
 			public Mesh IconMesh;
 			public GameObject Spinner; // the turning ring while its item loads (LoadingMarks.cs)
+			public int StateShown;    // what else it says: parts read, waiting, not now, press again (LongLoads.cs)
+			public GameObject Mark;   // and the mark for it
+			public Mesh MarkMesh;
+			public int LooksModular = -1; // -1: not looked yet
 			public float LoadingSince; // realtimeSinceStartup when it began to show loading
 			public int X, Y, CellsW, CellsH, Rounds, Capacity; // what it was made for (SlotMatches)
 			public string Caliber;
@@ -475,7 +543,7 @@ namespace StashBoard
 
 		// ---------- state ----------
 
-		private PageLayout _layout; // where items may lie on the page shown (its grid; a bag's compartments later)
+		private PageLayout _layout; // where items may lie on the page shown (its grid, or a bag's compartments)
 		private int _cols, _rows;   // its grid (_layout.Cols, _layout.Rows)
 		private float _cs, _bw, _bh, _fit;
 		private float _edge; // space lost around each card (meters): items at real size must fit inside their card
@@ -496,6 +564,7 @@ namespace StashBoard
 		private readonly Dictionary<string, List<string>> _missingParts = new Dictionary<string, List<string>>();
 		private readonly HashSet<string> _errorEntries = new HashSet<string>();
 		private readonly HashSet<string> _lossyEntries = new HashSet<string>();
+		private readonly HashSet<string> _misfits = new HashSet<string>(); // shown with a pink card (Slot.Misfit)
 		private readonly List<SpawnerIdShim.Token> _pendingShims = new List<SpawnerIdShim.Token>();
 		private readonly HandState[] _hands = { new HandState(), new HandState() };
 		private readonly List<BoardButton> _buttons = new List<BoardButton>();
@@ -507,8 +576,8 @@ namespace StashBoard
 		// top display texts kept between frames (made again only when what they show changes)
 		private string _idleTitle, _idleTitleFor, _trashSub, _iconSub, _iconSubFor;
 		private int _trashSubKey = -1;
-		private long _iconSubBytes = -1;
-		private bool _iconSubWhole, _iconSubJa;
+		private long _iconSubBytes = -1, _iconSubParts;
+		private bool _iconSubJa;
 		private GameObject _pageBarRoot;
 		private readonly List<BoardButton> _pageBarButtons = new List<BoardButton>();
 		private TextMesh _infoText;
@@ -558,6 +627,9 @@ namespace StashBoard
 
 		// Handles: the side ones move the board in its own plane, the top one turns it (no roll)
 		private int _dragHand = -1;
+		private bool _dragByTrigger;  // held with the trigger (a pouch window's bar, a bag's grab point with the pointer), not the grip
+		private Vector3 _dragBagStart; // a bag's grab point dragged with the pointer: where the bag was
+		private Vector3 _dragWinStart, _dragWinHand; // a pouch window's bar: its place and the hand's (or pointer's) at the start, in its panel's axes
 		private bool _dragRemote;
 		private BoardButton _dragButton;
 		private Vector3 _dragStartPos, _dragStartHand, _dragStartHit, _dragRight, _dragUp;
@@ -577,15 +649,10 @@ namespace StashBoard
 		private bool _trashHoverRed; // outline of the pointed item: red in TRASH MODE, accent color otherwise
 
 		// Options window state
-		private int _optTab;         // 0 = size, 1 = page sets, 2 = table, 3 = ammo, 4 = performance, 5 = vise, 6 = pointer
-		private int _setTab;         // last of the SET OPTIONS tabs (0 size, 2 table, 3 ammo)
-		private int _uniTab = 6;     // last of the UNIVERSAL OPTIONS tabs (6 pointer, 5 vise)
-		private bool _optDdOpen;     // set list of the SET OPTIONS tabs open
-		private int _optDdPage;      // its page (7 per page)
-		private int _setSel;         // set selected in the sets tab
-		private int _sizeSel = -1;   // set whose size is edited in the size tab (-1 = the shown one)
+		private int _optTab = SetsTab; // the page: SetsTab, GeneralTab, PerfTab
+		private int _setSel;         // the set chosen in SETS
 		private int _optScale;       // board size being edited (percent)
-		private int _setPage;        // page of the sets list (7 sets per page)
+		private int _setPage;        // page of the sets list (ManageRows sets per page)
 		private int _cardHitLayer = -2;
 		private float _modalScale = 1f;
 		private BoardButton _resetButton, _hintButton, _lockButton;
@@ -596,10 +663,9 @@ namespace StashBoard
 		private float _tableOffset;
 		private BoardButton _tableSlide;
 		private Vector3 _dragTableStartPos;
-		private TextMesh _optTblFwd;
 		private Mesh _resetIconDlg;
 		private float _barSeg = 0.1f;   // length of one move bar (board-local), for the bar on the table
-		private Material _matDlgIcon, _matDlgInset, _matDlgButtonLit, _matButtonLit, _matScreenFx, _matBolt;
+		private Material _matDlgIcon, _matDlgKnob, _matDlgInset, _matDlgButtonLit, _matButtonLit, _matScreenFx, _matBolt;
 		private readonly Dictionary<long, Mesh> _buttonMeshes = new Dictionary<long, Mesh>();
 		private MeshFilter _panelIcon;
 		private Mesh _arrowLeft, _arrowRight;
@@ -614,14 +680,13 @@ namespace StashBoard
 		private float _dragTableStartDrop, _dragTableStartY;
 		private Plane _dragTablePlane;
 		private Material _matTableTop, _matTableKnob, _matTableKnobHover, _matTableIcon;
-		private TextMesh _optTblLen, _optTblDepth, _optTblDrop;
 		private const float TableThick = 0.03f, TableKnobSize = 0.14f, TableDropMin = -2f, TableDropMax = 2f, TableOffsetMin = -1.5f, TableOffsetMax = 2f;
 		private Mesh _triUp, _triDown, _triUpDim, _triDownDim;
 		private readonly List<BoardButton> _bottomHandle = new List<BoardButton>();
 		private readonly List<float> _bottomHandleOff = new List<float>();
 		private bool _kbOpen;        // renaming: keyboard shown
 		private string _kbText = "";
-		private bool _kbShift = true;
+		private bool _kbShift, _kbCaps; // Shift: the next key only
 		private TextMesh _kbField;
 
 		// Right-hand panel: page set list, options, facing, trash
@@ -656,7 +721,7 @@ namespace StashBoard
 		private Material _matDlgButtonOff; // a button of a setting under one that is OFF: dark and see-through
 		private readonly HashSet<FVRPhysicalObject> _lockedByUs = new HashSet<FVRPhysicalObject>();
 		private int _optCols, _optRows;
-		private TextMesh _optColsText, _optRowsText, _optScaleText, _optMsg;
+		private TextMesh _optMsg;
 		private Material _matButtonDanger;
 
 		// Cell frames: occupied cells are drawn smaller and fainter
@@ -664,7 +729,7 @@ namespace StashBoard
 		private bool _cellsDirty;
 
 		// Vertex-colored materials (cards, cell frames, footprint, name window) and solid materials (tray)
-		private Material _matCells, _matCards, _matFootprint, _matTooltipVtx;
+		private Material _matCells, _matCards, _matFootprint, _matNextRound, _matTooltipVtx;
 		private Material _matTray, _matFrame, _matScreen, _matHandle, _matHandleHover;
 		private Material _matButton, _matButtonHover;
 		private Mesh _tooltipMesh;
@@ -672,6 +737,7 @@ namespace StashBoard
 		// Short message shown in the info line (e.g. "Only empty pages can be deleted")
 		private string _flashText;
 		private float _flashUntil;
+		private bool _flashAmmo; // about the rounds: at a bag, over its speedloader panel (AmmoSays)
 		private float _tooltipW = -1f, _tooltipH = -1f;
 		private int _tooltipTextFrame;
 		// Grip on a pointed item: taken out into that hand (done in LateUpdate)
@@ -689,8 +755,7 @@ namespace StashBoard
 		// The game's pointer only reaches as far as the scene allows: raised while the board is open, put back when it closes
 		private static FVRSceneSettings _reachScene;
 		private static float _reachOrig = -1f;
-		private const float LabelCharSize = 0.00124f;   // times _ui (corner name, count)
-		private const float CaliberCharSize = 0.00106f; // times _ui (a little smaller than the count)
+		private const float LabelCharSize = 0.00114f;   // times _gu: name, caliber and count, all the same (the user, a46)
 
 		private StashData Data { get { return StashBoardPlugin.Store.Data; } }
 		private StashGroup Group { get { return _rules.OwnGroup ?? Data.Groups[_groupIndex]; } }
@@ -700,9 +765,12 @@ namespace StashBoard
 
 		private string _dirtyWhy = "";
 
+		private static int _dataRev; // goes up with every change of the stored data (any board)
+
 		/// <summary>Save after this many seconds (an earlier pending save is kept). why: for the log, filled in by the compiler.</summary>
 		private void MarkDirty(float delay = 1f, [System.Runtime.CompilerServices.CallerMemberName] string why = "")
 		{
+			_dataRev++;
 			float at = Time.unscaledTime + delay;
 			if (_saveAt < 0f || at < _saveAt) _saveAt = at;
 			if (_dirtyWhy.IndexOf(why, StringComparison.Ordinal) < 0 && _dirtyWhy.Length < 60) _dirtyWhy += (_dirtyWhy.Length > 0 ? "+" : "") + why;
@@ -738,8 +806,18 @@ namespace StashBoard
 
 		private static string NameOf(StashEntry e)
 		{
-			string n = !string.IsNullOrEmpty(e.DisplayName) ? e.DisplayName : (e.ItemID ?? "?");
-			return WithCaliberDot(n, e.Caliber);
+			return WithCaliberDot(Plain(!string.IsNullOrEmpty(e.DisplayName) ? e.DisplayName : (e.ItemID ?? "?")), e.Caliber);
+		}
+
+		/// <summary>An item's name as it is shown: "Uzi_Nano" without the underscore. What is stored keeps it.</summary>
+		private static string Plain(string name)
+		{
+			return name != null ? name.Replace('_', ' ') : "?";
+		}
+
+		private static string NameOf(FVRPhysicalObject o)
+		{
+			return o == null ? "?" : Plain(o.ObjectWrapper != null ? o.ObjectWrapper.DisplayName : o.name);
 		}
 
 		private static FVRPhysicalObject ResolveHeld(FVRViveHand hand)

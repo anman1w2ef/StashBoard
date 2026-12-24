@@ -7,7 +7,7 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// The vise (OPTIONS > UNIVERSAL OPTIONS > VISE, one for all sets and boards): a round stand for a Modular Workshop platform (e.g.
+	/// The vise (OPTIONS > GENERAL > VISE, one for all sets and boards): a round stand for a Modular Workshop platform (e.g.
 	/// NotWolfie's ModulAR Workshop Platform) at the table's front edge, its top 1 cm above the table's rim. Its middle is
 	/// on the edge (half of it on the table) or further toward you (then it reaches back to the edge, round at both ends);
 	/// without the table it stands on its own where that edge would be. Its radius is the platform's + 1 cm.
@@ -36,7 +36,6 @@ namespace StashBoard
 		private const float ViseBarT = 0.014f, ViseBarL = 0.045f; // the turning bar in front
 		private const float ViseXSnap = 0.015f, ViseYawSnap = 6f, ViseYawMax = 90f; // clicks into the middle within these
 		private const int ViseSegments = 48;
-		private const int ViseTab = 5;               // OPTIONS > UNIVERSAL OPTIONS > VISE
 
 		private GameObject _viseRoot;                 // the stand: origin = its round part's middle, on its top
 		private MeshCollider _viseStandCol;
@@ -60,7 +59,6 @@ namespace StashBoard
 		private Bounds _vpBounds;                     // its size (its own axes, without what sits on it)
 		private float _vpMeasureAt;
 		private bool _viseSpawning;                   // a stored platform / gun is being spawned
-		private float _viseSpawnStarted;
 		private SpawnRequest _viseSpawnReq;
 		private readonly HashSet<string> _viseFailed = new HashSet<string>(); // stored entries that could not be spawned: not tried again
 		private StashEntry _viseGunStored;            // the stored gun, not on the platform yet: it stays stored until it is
@@ -118,15 +116,23 @@ namespace StashBoard
 		/// <summary>The slot on the platform that a gun is put on.</summary>
 		private static FVRQuickBeltSlot PlatformSlot(FVRPhysicalObject platform)
 		{
+			// asked every frame while a platform is in the vise: found once (until a104 all its parts were searched each time)
+			if (platform == null) return null;
+			if (ReferenceEquals(platform, _slotOf) && _slotFound != null) return _slotFound;
 			Component c = PlatformComponent(platform);
 			if (c == null) return null;
 			try
 			{
 				FieldInfo f = c.GetType().GetField("QuickBeltSlot", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-				return f != null ? f.GetValue(c) as FVRQuickBeltSlot : null;
+				_slotFound = f != null ? f.GetValue(c) as FVRQuickBeltSlot : null;
+				_slotOf = platform;
+				return _slotFound;
 			}
 			catch (Exception) { return null; }
 		}
+
+		private static FVRPhysicalObject _slotOf;
+		private static FVRQuickBeltSlot _slotFound;
 
 		private static readonly Dictionary<int, bool> _isPlatform = new Dictionary<int, bool>();
 
@@ -628,19 +634,13 @@ namespace StashBoard
 			if (_rimFront != null) _rimFront.SetActive(true);
 		}
 
-		// ---------- OPTIONS > UNIVERSAL OPTIONS > VISE ----------
+		// ---------- OPTIONS > GENERAL > VISE ----------
 
-		private TextMesh _optVisePos, _optViseOut;
-
-		private void BuildViseTab(float w, float top)
+		private void ViseRows(float y)
 		{
 			float u = _ui;
-			Vector2 pm = new Vector2(0.085f * u, OptBtnH * u);
-			float lx = -w / 2f + 0.06f * u;
-			float y = top;
-			RowLabel("Vise", lx, y, HelpX * u);
 			bool on = ViseOnSetting();
-			BoardButton vb = DialogButton(on ? "ON" : "OFF", new Vector3(OptValX * u, y, -0.003f), new Vector2(0.405f * u, OptBtnH * u), () =>
+			SwitchRow("Vise", y, on, true, () =>
 			{
 				StashVise vd = ViseData;
 				vd.On = vd.On > 0 ? 0 : 1;
@@ -650,17 +650,18 @@ namespace StashBoard
 					if (_viseRoot == null) BuildVise(); // another open board may show it instead
 				}
 				else if (_viseBoard != null) _viseBoard.DestroyVise(); // what is on it is stored next frame
-				ShowOptions(ViseTab);
-			}, false);
-			vb.Lit = on;
-			y -= OptRowH * u * 1.25f;
+				ShowOptions(GeneralTab);
+			});
+			y -= RowH * u;
 			BeginRows();
-			OptionRow("Left / right", lx, y, pm, out _optVisePos, () => StepVise(-0.05f, 0f), () => StepVise(0.05f, 0f), () => SetVise(0f, CurViseOut()));
-			y -= OptRowH * u;
-			OptionRow("Toward you", lx, y, pm, out _optViseOut, () => StepVise(0f, -0.05f), () => StepVise(0f, 0.05f), () => SetVise(CurViseX(), 0f));
+			Board b = _viseBoard;
+			float half = Mathf.Max(0.1f, b != null && b._viseRoot != null ? b.ClampViseX(99f) : 1f); // as far as the table goes
+			StepRow("Left / right", y, CurViseX, v => SetVise(v, CurViseOut()), -3f, 3f, -half, half, 0.05f,
+				v => { int cm = Mathf.RoundToInt(v * 100f); return cm == 0 ? "MIDDLE" : cm < 0 ? (-cm) + " cm LEFT" : cm + " cm RIGHT"; }, 0f, true);
+			y -= RowH * u;
+			StepRow("Toward you", y, CurViseOut, v => SetVise(CurViseX(), v), 0f, ViseOutMax, 0f, ViseOutMax, 0.05f,
+				v => { int cm = Mathf.RoundToInt(v * 100f); return cm == 0 ? "ON EDGE" : cm + " cm"; }, 0f, true);
 			EndRows(!on);
-			_optMsg.text = L("All sets.", "全セット共通。");
-			UpdateViseTexts();
 		}
 
 		private static float CurViseX()
@@ -673,11 +674,6 @@ namespace StashBoard
 		{
 			Board b = _viseBoard;
 			return b != null && b._viseRoot != null ? b._viseOut : ViseData.Out;
-		}
-
-		private void StepVise(float dx, float dOut)
-		{
-			SetVise(CurViseX() + dx, CurViseOut() + dOut);
 		}
 
 		private void SetVise(float x, float o)
@@ -698,21 +694,7 @@ namespace StashBoard
 				vd.Out = ClampViseOut(o);
 			}
 			SaveSoon();
-			UpdateViseTexts();
-		}
-
-		private void UpdateViseTexts()
-		{
-			if (_optVisePos != null)
-			{
-				int cm = Mathf.RoundToInt(CurViseX() * 100f);
-				_optVisePos.text = cm == 0 ? "MIDDLE" : cm < 0 ? (-cm) + " cm LEFT" : cm + " cm RIGHT";
-			}
-			if (_optViseOut != null)
-			{
-				int cm = Mathf.RoundToInt(CurViseOut() * 100f);
-				_optViseOut.text = cm == 0 ? "ON EDGE" : cm + " cm";
-			}
+			RefreshRows();
 		}
 
 		// ---------- every frame ----------
@@ -721,7 +703,7 @@ namespace StashBoard
 		{
 			if (IsMini) return;
 			if (!ReferenceEquals(_vp, null)) KeepPlatform();
-			if (_viseSpawning && Time.realtimeSinceStartup - _viseSpawnStarted > 90f)
+			if (_viseSpawning && (_viseSpawnReq == null || Stalled(_viseSpawnReq) > SpawnTimeoutSecs))
 			{
 				// the game's loader never called back
 				_viseSpawning = false;
@@ -750,7 +732,7 @@ namespace StashBoard
 			StashEntry pe = ViseEntry(0);
 			if (pe != null && !_viseFailed.Contains(pe.Id))
 			{
-				if (Loaders.Ready()) SpawnViseEntry(pe, true); // while mods are loading, theirs would look missing
+				if (Loaders.Ready() && !ViseMustWait(pe)) SpawnViseEntry(pe, true); // while mods are loading, theirs would look missing
 				else _viseInHand.Clear();
 				return;
 			}
@@ -792,7 +774,8 @@ namespace StashBoard
 			}
 			PosePlatform();
 			// the stored gun goes back onto it (a frame after the platform came, then it is settled)
-			if (_viseGunStored != null && !_viseSpawning && Time.frameCount >= _viseGunDueFrame && !_viseFailed.Contains(_viseGunStored.Id) && Loaders.Ready())
+			if (_viseGunStored != null && !_viseSpawning && Time.frameCount >= _viseGunDueFrame && !_viseFailed.Contains(_viseGunStored.Id) && Loaders.Ready()
+				&& !ViseMustWait(_viseGunStored))
 				SpawnViseEntry(_viseGunStored, false);
 			// a gun put on / taken off: stored a second after (so the stash is right even if the game stops)
 			FVRPhysicalObject gun = GunOnPlatform();
@@ -824,9 +807,44 @@ namespace StashBoard
 			if (_vp.transform.parent != vr) _vp.SetParentage(vr);
 			Quaternion lr = Quaternion.Euler(0f, ViseYaw(), 0f);
 			Vector3 lp = -(lr * new Vector3(_vpBounds.center.x, _vpBounds.min.y, _vpBounds.center.z));
+			Quaternion rot = lr * PlatformLevel(_vp);
 			Transform t = _vp.transform;
 			if ((t.localPosition - lp).sqrMagnitude > 1e-8f) t.localPosition = lp;
-			if (Quaternion.Angle(t.localRotation, lr) > 0.01f) t.localRotation = lr;
+			if (Quaternion.Angle(t.localRotation, rot) > 0.01f) t.localRotation = rot;
+		}
+
+		private static FVRPhysicalObject _levelOf;
+		private static Quaternion _level = Quaternion.identity;
+
+		/// <summary>
+		/// How the platform is turned in the stand to stand level: its ModularWorkshopPlatform part's up goes up. On most platforms
+		/// it is the item's own up (Meats' ModulAR / ModulMCX); NotWolfie's Universal Workshop Platform was made lying on its side
+		/// (its item's up is the platform's side; the bundle read, 2026-12-17), so up to a56 it stood on its edge (the user, a56).
+		/// Such a platform is then turned so that the side with its controls (its platform part's +x: the arrows, the switch) faces
+		/// you (a57 left it facing left, 90 degrees off, the user). Which way it should face is Claude's reading of the model.
+		/// </summary>
+		private static Quaternion PlatformLevel(FVRPhysicalObject o)
+		{
+			if (o == null) return Quaternion.identity;
+			if (ReferenceEquals(o, _levelOf)) return _level;
+			Quaternion q = Quaternion.identity;
+			Component c = PlatformComponent(o);
+			if (c != null)
+			{
+				Vector3 u = Quaternion.Inverse(o.transform.rotation) * c.transform.up;
+				if (u.sqrMagnitude > 0.25f && Vector3.Dot(u.normalized, Vector3.up) < 0.9998f)
+				{
+					q = Quaternion.FromToRotation(u.normalized, Vector3.up);
+					Vector3 side = q * (Quaternion.Inverse(o.transform.rotation) * c.transform.right);
+					side.y = 0f;
+					if (side.sqrMagnitude > 0.01f) q = Quaternion.Euler(0f, 180f - Mathf.Atan2(side.x, side.z) * Mathf.Rad2Deg, 0f) * q; // toward you: the stand's -z
+				}
+				if (Quaternion.Angle(q, Quaternion.identity) > 0.5f)
+					StashBoardPlugin.Detail("Vise: " + Named(o) + " is turned " + Quaternion.Angle(q, Quaternion.identity).ToString("0") + " degrees to stand level (its platform's up is not its own).");
+			}
+			_levelOf = o;
+			_level = q;
+			return q;
 		}
 
 		/// <summary>The platform's size, not counting what sits on it; the stand is made 1 cm wider than it.</summary>
@@ -840,7 +858,7 @@ namespace StashBoard
 				skip = new HashSet<GameObject>();
 				foreach (Transform c in s.CurObject.GetComponentsInChildren<Transform>(true)) skip.Add(c.gameObject);
 			}
-			Bounds b = PlatformBounds(_vp, skip);
+			Bounds b = PlatformBounds(_vp, skip, PlatformLevel(_vp));
 			bool changed = (b.size - _vpBounds.size).sqrMagnitude > 0.005f * 0.005f || (b.center - _vpBounds.center).sqrMagnitude > 0.005f * 0.005f;
 			_vpBounds = b;
 			float r = Mathf.Clamp(Mathf.Max(b.extents.x, b.extents.z) + ViseRoom, ViseRadiusMin, ViseRadiusMax);
@@ -862,12 +880,13 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// The platform's size from its solid colliders (its slot's trigger, as big as a gun, does not count), in its own axes.
+		/// The platform's size from its solid colliders (its slot's trigger, as big as a gun, does not count), in its own axes
+		/// turned level (level: PlatformLevel).
 		/// </summary>
-		private static Bounds PlatformBounds(FVRPhysicalObject o, HashSet<GameObject> skip)
+		private static Bounds PlatformBounds(FVRPhysicalObject o, HashSet<GameObject> skip, Quaternion level)
 		{
 			Transform root = o.transform;
-			Matrix4x4 inv = Matrix4x4.TRS(root.position, root.rotation, Vector3.one).inverse;
+			Matrix4x4 inv = Matrix4x4.TRS(root.position, root.rotation * Quaternion.Inverse(level), Vector3.one).inverse;
 			bool any = false;
 			Bounds b = new Bounds();
 			foreach (Collider c in root.GetComponentsInChildren<Collider>(false))
@@ -879,7 +898,13 @@ namespace StashBoard
 				if (!any) { b = cb; any = true; }
 				else b.Encapsulate(cb);
 			}
-			return any ? b : ComputeLocalBounds(root, skip);
+			if (any) return b;
+			Bounds lb = ComputeLocalBounds(root, skip); // in its own axes: turned level
+			if (Quaternion.Angle(level, Quaternion.identity) < 0.01f) return lb;
+			Bounds r = new Bounds(level * lb.center, Vector3.zero);
+			for (int i = 0; i < 8; i++)
+				r.Encapsulate(level * (lb.center + Vector3.Scale(lb.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f))));
+			return r;
 		}
 
 		/// <summary>
@@ -1024,6 +1049,11 @@ namespace StashBoard
 		/// <summary>Stored entries of the vise into the DELETED list; false if that failed (or there is no data in them).</summary>
 		private static bool ViseRemember(List<StashEntry> list)
 		{
+			if (Deleted.WriteFailed)
+			{
+				Deleted.TryAgain();
+				return false; // they stay stored in the vise
+			}
 			List<DeletedItem> d = new List<DeletedItem>();
 			foreach (StashEntry e in list) if (!string.IsNullOrEmpty(e.VaultJson)) d.Add(NewDeleted(e.Copy(), DeletedBy.Vise));
 			return AddDeleted(d);
@@ -1196,6 +1226,53 @@ namespace StashBoard
 
 		// ---------- coming back ----------
 
+		private static string _viseLooksFor; // LooksModular of the stored one that is next (it reads all its data: once)
+		private static bool _viseLooksModular;
+		private StashEntry _viseWaits; // the stored one that waits its turn: the plate over the vise says so
+		private int _viseWaitsFrame = -10;
+		private float _viseWaitsSince;
+
+		private static bool ViseModular(StashEntry e)
+		{
+			if ((object)_viseLooksFor != (object)e.Id)
+			{
+				_viseLooksFor = e.Id;
+				_viseLooksModular = LooksModular(e);
+			}
+			return _viseLooksModular;
+		}
+
+		/// <summary>
+		/// The stored platform or gun the vise will load next and has not started yet; null: none (or it is loading). The vise goes
+		/// before the pages (SpawnBlocked). Also for a board just opened, whose vise is made in its first frame.
+		/// </summary>
+		private static StashEntry ViseNext()
+		{
+			if (!ViseOnSetting() || !Loaders.Ready()) return null;
+			foreach (Board b in All)
+			{
+				if (b == null || b.IsMini || b._closing) continue;
+				if (b._viseSpawning) return null;
+				if (b._viseRoot == null && !b.MayShowVise()) continue;
+				StashEntry e = ReferenceEquals(b._vp, null) ? ViseEntry(0) : b._viseGunStored;
+				if (e != null && !b._viseFailed.Contains(e.Id)) return e;
+			}
+			return null;
+		}
+
+		/// <summary>
+		/// Modular guns load one at a time (SpawnBlocked), the vise's too: it waits only for what is loading already. (Until a94 it was
+		/// not counted: its gun and one of the page loaded at once, and both took longer. a95 ~ a98: it came after the page.)
+		/// </summary>
+		private bool ViseMustWait(StashEntry e)
+		{
+			if (!SpawnBlocked(e, ViseModular(e), true, true)) return false;
+			if (_viseWaits != e || Time.frameCount - _viseWaitsFrame > 1) _viseWaitsSince = Time.unscaledTime;
+			_viseWaits = e;
+			_viseWaitsFrame = Time.frameCount;
+			return true;
+		}
+
 		/// <summary>Spawns the stored platform (onto the stand) or the gun that sat on it (onto the platform).</summary>
 		private void SpawnViseEntry(StashEntry e, bool platform)
 		{
@@ -1225,6 +1302,7 @@ namespace StashBoard
 				return;
 			}
 			SpawnRequest req = new SpawnRequest { Entry = e, Started = Time.realtimeSinceStartup, Modular = LooksModular(e), Owner = this, File = vf, Vise = true };
+			NoteParts(req);
 			req.Anchor = new GameObject("StashBoard_ViseSpawnPoint");
 			Transform at = _viseRoot != null ? _viseRoot.transform : transform;
 			req.Anchor.transform.position = at.position + Vector3.up * (platform ? 0.25f : 0.45f);
@@ -1234,7 +1312,6 @@ namespace StashBoard
 			_pendingShims.Add(req.Shim);
 			_spawnFiles[vf] = req;
 			_viseSpawning = true;
-			_viseSpawnStarted = Time.realtimeSinceStartup;
 			_viseSpawnReq = req;
 			if (platform) _viseBoard = this;
 			string err = null;
@@ -1248,7 +1325,11 @@ namespace StashBoard
 						if (!starting) OnViseSpawned(req, platform);
 					}), false, -1);
 			}
-			catch (Exception ex) { err = ex.Message; }
+			catch (Exception ex)
+			{
+				err = ex.Message;
+				StashBoardPlugin.Log.LogError("Vise: the game's loader could not start " + e.DisplayName + " (" + e.ItemID + "):\n" + ex); // with its stack, always
+			}
 			starting = false;
 			// the game's loader removes parts it cannot spawn from the file it was given: compare
 			if (ElementIds(vf).Count < before) req.Lossy = true;
@@ -1259,6 +1340,7 @@ namespace StashBoard
 				return;
 			}
 			StashBoardPlugin.Detail("Vise: loading " + e.DisplayName + (platform ? "" : " onto the platform") + ".");
+			if (req.Objs == null) _inFlight.Add(req);
 			if (req.Objs != null) OnViseSpawned(req, platform); // it came at once
 		}
 
@@ -1266,6 +1348,7 @@ namespace StashBoard
 		{
 			List<FVRPhysicalObject> objs = req.Objs;
 			req.Done = true;
+			_inFlight.Remove(req);
 			if (req.File != null) _spawnFiles.Remove(req.File);
 			if (req.Anchor != null) Destroy(req.Anchor);
 			req.Anchor = null;
@@ -1349,35 +1432,45 @@ namespace StashBoard
 		private const float ViseLoadW = 0.17f, ViseLoadH = 0.11f;
 		private GameObject _viseLoadObj;   // under _viseRoot, where the platform / gun will be, facing the player
 		private TextMesh _viseLoadText;
-		private SpawnRequest _viseLoadFor;
+		private StashEntry _viseLoadFor;
+		private bool _viseLoadWaits; // the plate says that it waits
 		private string _viseLoadName;
 		private int _viseLoadSecs = -1;
 
 		/// <summary>
 		/// Once a frame: while the vise loads its platform or gun, a small plate where it will appear: a turning ring, the item's
-		/// name and the seconds so far.
+		/// name and the seconds so far; while it waits its turn (ViseMustWait), the two bars of a waiting card instead of the ring.
 		/// </summary>
 		private void UpdateViseLoading()
 		{
 			SpawnRequest req = _viseSpawning && !_closing && _viseRoot != null ? _viseSpawnReq : null;
-			if (req != _viseLoadFor)
+			bool waits = req == null && !_viseSpawning && !_closing && _viseRoot != null && _viseWaits != null && Time.frameCount - _viseWaitsFrame <= 1
+				&& Time.unscaledTime - _viseWaitsSince > 0.7f; // not for a moment
+			StashEntry e = req != null ? req.Entry : waits ? _viseWaits : null;
+			if (e != _viseLoadFor || waits != _viseLoadWaits)
 			{
 				HideViseLoading();
-				if (req != null) ShowViseLoading(req);
+				if (e != null) ShowViseLoading(e, waits);
 			}
-			if (_viseLoadObj == null || req == null) return;
+			if (_viseLoadObj == null) return;
+			if (waits)
+			{
+				FaceHead(_viseLoadObj.transform);
+				return;
+			}
 			int secs = Mathf.FloorToInt(Time.realtimeSinceStartup - req.Started);
 			if (secs != _viseLoadSecs)
 			{
 				_viseLoadSecs = secs;
-				_viseLoadText.text = _viseLoadName + "\nLOADING  " + secs + " s";
+				_viseLoadText.text = _viseLoadName + "\n" + L("Loading...  " + secs + " s", "読み込み中…  " + secs + " 秒");
 			}
 			FaceHead(_viseLoadObj.transform);
 		}
 
-		private void ShowViseLoading(SpawnRequest req)
+		private void ShowViseLoading(StashEntry e, bool waits)
 		{
-			_viseLoadFor = req;
+			_viseLoadFor = e;
+			_viseLoadWaits = waits;
 			_viseLoadSecs = -1;
 			bool gun = _vp != null; // the gun loads onto the platform; else the platform onto the stand
 			FVRQuickBeltSlot s = gun ? PlatformSlot(_vp) : null;
@@ -1395,7 +1488,17 @@ namespace StashBoard
 			pr.sharedMaterial = _matButton;
 			pr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 			pr.receiveShadows = false;
-			MakeSpinner(t, new Vector3(0f, ViseLoadH * 0.2f, -0.002f), 0.045f, QTextShadow); // over the plate
+			// what is behind it (the board's arrows and texts, a pointer's beam) stays behind (the user, a99)
+			GameObject mask = MakeDepthMask("PlateDepth", Vector3.zero, new Vector2(ViseLoadW * 0.98f, ViseLoadH * 0.98f), true);
+			if (mask != null)
+			{
+				mask.transform.SetParent(t, false);
+				mask.transform.localPosition = new Vector3(0f, 0f, 0.004f);
+				mask.transform.localRotation = Quaternion.identity;
+			}
+			Vector3 mark = new Vector3(0f, ViseLoadH * 0.2f, -0.002f); // over the plate
+			if (waits) MakeMeshObject("Waits", t, mark, StateMesh(false), SpinnerMat(QTextShadow)).transform.localScale = new Vector3(0.045f, 0.045f, 1f);
+			else MakeSpinner(t, mark, 0.045f, QTextShadow);
 			GameObject tg = new GameObject("Text");
 			tg.transform.SetParent(t, false);
 			tg.transform.localPosition = new Vector3(0f, -ViseLoadH * 0.27f, -0.003f);
@@ -1409,13 +1512,15 @@ namespace StashBoard
 			MeshRenderer tr = tg.GetComponent<MeshRenderer>();
 			tr.sharedMaterial = _textMat != null ? _textMat : _font.material;
 			tr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-			_viseLoadName = FitTextToWidth(_viseLoadText, req.Entry.DisplayName ?? "", ViseLoadW - 0.02f, TextUnit());
+			_viseLoadName = FitTextToWidth(_viseLoadText, NameOf(e), ViseLoadW - 0.02f, TextUnit());
+			if (waits) _viseLoadText.text = _viseLoadName + "\n" + L("Waiting", "待機中");
 			FaceHead(t);
 		}
 
 		private void HideViseLoading()
 		{
 			_viseLoadFor = null;
+			_viseLoadWaits = false;
 			_viseLoadText = null;
 			if (_viseLoadObj != null) Destroy(_viseLoadObj);
 			_viseLoadObj = null;

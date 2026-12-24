@@ -25,6 +25,7 @@ namespace StashBoard
 		private IEnumerator LoadPage(int token, List<StashEntry> list, int restored)
 		{
 			long memStart = list.Count > 0 ? Perf.Now() : -1;
+			float timeStart = Time.realtimeSinceStartup;
 			bool finished = false;
 			try
 			{
@@ -35,7 +36,7 @@ namespace StashBoard
 			finally
 			{
 				// left early: what it took so far still counts (a finished page counts itself)
-				if (!finished && memStart > 0) { long m = Perf.Now(); if (m > 0) Budget.Add(m - memStart); }
+				if (!finished) Budget.Add(timeStart, memStart);
 			}
 		}
 
@@ -68,9 +69,9 @@ namespace StashBoard
 			// Not while the game itself is loading a vault file (a scene save). If its flag stays on (a load that
 			// failed earlier never cleared it), go on after a while. Our own loads set it too, so only checked here.
 			// Our own spawns still under way (a page left while loading, a load that timed out) also set it: those
-			// are waited for until they arrive (they do finish), only the rest counts toward the 20 s.
+			// are waited for until they arrive (they do finish), only the rest counts toward the 20 s. Not for a long one (LongLoads.cs).
 			float busy = 0f;
-			while (GM.IsLoadingVaultFile && busy < 20f)
+			while (GM.IsLoadingVaultFile && busy < 20f && LongLoad() == null)
 			{
 				yield return null;
 				if (token != _loadToken) yield break;
@@ -86,8 +87,10 @@ namespace StashBoard
 				if (!Page.Entries.Contains(e) || !LoadingHere(e)) continue; // gone, or with another board now
 				bool modular = LooksModular(e);
 				float waited = 0f;
-				while (Reap(running) >= parallel || SpawnBlocked(modular) || SpawningNow(e))
+				bool later = false; // a modular gun is taking long: this one waits as an icon (LongLoads.cs)
+				while (Reap(running) >= parallel || SpawnBlocked(e, modular, !_rules.Icons) || SpawningNow(e))
 				{
+					if (_rules.Icons && LongLoad() != null && (SpawningNow(e) || SpawnBlocked(e, modular, false))) { later = true; break; }
 					yield return null;
 					waited += Time.unscaledDeltaTime;
 					if (token != _loadToken) { Abandon(running); yield break; }
@@ -95,8 +98,13 @@ namespace StashBoard
 				if (waited >= 1f && (modular || SpawningNow(e)))
 					StashBoardPlugin.Detail("Waited " + waited.ToString("0.0", CultureInfo.InvariantCulture) + " s for other items to finish loading before " + e.DisplayName + ".");
 				if (!LoadingHere(e) || _onDemand.Contains(e.Id)) continue;
+				if (later && SpawningNow(e))
+				{
+					_later.Add(e.Id); // still being made for a page that was left: its ring stays, and it is loaded after that
+					continue;
+				}
 				long m0 = measure ? Perf.Now() : -1;
-				SpawnRequest req = StartSpawn(e, token);
+				SpawnRequest req = StartSpawn(e, token, false, later);
 				if (req == null) continue;
 				running.Add(req);
 				count++;
@@ -107,6 +115,7 @@ namespace StashBoard
 						yield return null;
 						if (token != _loadToken) { Abandon(running); yield break; }
 					}
+					if (req.Owner != this) continue; // it went to another board (TakeOver)
 					// what it loads just after it appears (parts built by its scripts) counts too
 					yield return null;
 					yield return null;
@@ -130,7 +139,7 @@ namespace StashBoard
 				float secs = Time.realtimeSinceStartup - t0;
 				long mem1 = mem0 > 0 ? Perf.Now() : -1;
 				long delta = mem0 > 0 && mem1 > 0 ? mem1 - mem0 : -1;
-				if (delta > 0 && count > 0) Budget.Add(delta);
+				if (count > 0) Budget.Add(t0, mem0);
 				_lastLoad = count + " loaded" + (restored > 0 ? ", " + restored + " kept" : "") + " in " + secs.ToString("0.00", CultureInfo.InvariantCulture) + " s"
 					+ (delta >= 0 && count > 0 ? ", memory " + Perf.DeltaMB(delta) : "");
 				StashBoardPlugin.Log.LogInfo("Page loaded: " + count + " item(s) in " + secs.ToString("0.00", CultureInfo.InvariantCulture)
@@ -143,22 +152,59 @@ namespace StashBoard
 
 		// ---------- spawn requests ----------
 
-		// Items any board started spawning that have not arrived yet (also ones whose page was left or that timed out:
-		// the game's loader still finishes them).
+		// Items any board, or its vise (from 1.4.0-a95), started spawning that have not arrived yet; also ones whose page was left or
+		// that timed out: the game's loader still finishes them.
 		private static readonly List<SpawnRequest> _inFlight = new List<SpawnRequest>();
 		private const float InFlightForgetSecs = 180f; // a spawn that never arrives (the loader failed) stops counting
 
-		private static void PruneInFlight()
+		/// <summary>
+		/// Seconds since the request started, or since the last of its part files was read: while the Optimizer still reads them it is
+		/// not stuck, however long that takes (a slow disk).
+		/// </summary>
+		private static float Stalled(SpawnRequest r)
 		{
 			float now = Time.realtimeSinceStartup;
-			_inFlight.RemoveAll(r => r == null || r.Done || now - r.Started > InFlightForgetSecs);
+			if (r.PartFiles != null && r.PartsRead < r.PartFiles.Count && now >= r.PartsLookAt)
+			{
+				r.PartsLookAt = now + 1f;
+				int n = OptimizerParts.CountRead(r.PartFiles);
+				if (n > r.PartsRead)
+				{
+					r.PartsRead = n;
+					r.ProgressAt = now;
+				}
+			}
+			return now - Mathf.Max(r.Started, r.ProgressAt);
+		}
+
+		private static void PruneInFlight()
+		{
+			_inFlight.RemoveAll(r => r == null || r.Done || Stalled(r) > InFlightForgetSecs);
 			if (_spawnFiles.Count > 0)
 			{
 				List<VaultFile> old = null;
 				foreach (KeyValuePair<VaultFile, SpawnRequest> kv in _spawnFiles)
-					if (kv.Value == null || kv.Value.Done || now - kv.Value.Started > InFlightForgetSecs) (old ?? (old = new List<VaultFile>())).Add(kv.Key);
+					if (kv.Value == null || kv.Value.Done || Stalled(kv.Value) > InFlightForgetSecs) (old ?? (old = new List<VaultFile>())).Add(kv.Key);
 				if (old != null) foreach (VaultFile f in old) _spawnFiles.Remove(f);
 			}
+		}
+
+		/// <summary>
+		/// A new scene: items that were still being spawned went with the old one, and the game never says so. They kept modular guns and
+		/// everything not in memory waiting until InFlightForgetSecs were over (97 s for every page, the user, a106). One that arrives after all is
+		/// removed (OnSpawned: its board is gone).
+		/// </summary>
+		private static void ForgetLostSpawns()
+		{
+			PruneInFlight();
+			if (_inFlight.Count == 0) return;
+			List<string> names = new List<string>();
+			foreach (SpawnRequest r in _inFlight)
+				if (r.Entry != null) names.Add(r.Entry.DisplayName);
+			_inFlight.Clear();
+			_spawnFiles.Clear();
+			GM.IsLoadingVaultFile = false; // the loads that would have set it back are gone too
+			StashBoardPlugin.Log.LogInfo("New scene: " + names.Count + " item(s) were still loading in the last one; not waited for (" + string.Join(", ", names.ToArray()) + ").");
 		}
 
 		private static readonly Dictionary<VaultFile, SpawnRequest> _spawnFiles = new Dictionary<VaultFile, SpawnRequest>();
@@ -181,16 +227,19 @@ namespace StashBoard
 		/// <summary>
 		/// The game's loader stopped with an error while building one of StashBoard's items (MountFix caught it): what it
 		/// had made is removed, the slot shows the error, and the board stops waiting for it. The stored data is kept.
+		/// The log always gets the error with its stack trace and the part being built (where: from MountFix), with or
+		/// without Detailed log: caught here, the game does not log it, and the stack is what tells which mod it came from
+		/// (1.3.3-a10; before, the stack was only in the detailed log).
 		/// </summary>
-		internal static void SpawnFailed(VaultFile f, Exception ex, List<GameObject> objs)
+		internal static void SpawnFailed(VaultFile f, Exception ex, List<GameObject> objs, string where)
 		{
 			SpawnRequest req = null;
 			if (f != null && _spawnFiles.TryGetValue(f, out req)) _spawnFiles.Remove(f);
 			if (objs != null) foreach (GameObject g in objs) if (g != null) Destroy(g);
-			string name = req != null && req.Entry != null ? req.Entry.DisplayName : "An item";
-			StashBoardPlugin.Log.LogWarning(name + ": the game's loader stopped with an error while putting it together ("
-				+ (ex != null ? ex.GetType().Name + ": " + ex.Message : "?") + "). It is not shown; the stored data is kept.");
-			if (ex != null) StashBoardPlugin.Detail("Loader error for " + name + ": " + ex);
+			string name = req != null && req.Entry != null ? NameOf(req.Entry) : "An item";
+			StashBoardPlugin.Log.LogError((req != null && req.Entry != null ? req.Entry.DisplayName : name) + ": the game's loader stopped with an error while putting it together"
+				+ (where != null ? ", at " + where : "") + ". It is not shown (orange card); the stored data is kept.\n"
+				+ (ex != null ? ex.ToString() : "(no error given)"));
 			if (req == null) return;
 			req.Done = true;
 			_inFlight.Remove(req);
@@ -233,14 +282,23 @@ namespace StashBoard
 		/// Modular Workshop guns are spawned one at a time: with ModulWorkshop Optimizer their parts' files load while
 		/// the gun is being built. (Sights on other rails turned out to come from the gun's list of mounts differing
 		/// from when it was stored, see MountFix; this is kept as a precaution, it costs little.)
-		/// So a modular gun waits until nothing else is spawning, and nothing starts while one is.
+		/// So a modular gun waits until nothing else is spawning, and nothing starts while one is, except (1.4.0-a91) items that
+		/// are in memory, and those asked for (pressed, or taken from DELETED) that have no part files to read: the Optimizer reads
+		/// files one after another, so those took as long as the gun (28 s, 2026-12-24).
+		/// The vise comes first (the user, a99): while its next one is about to load, no modular gun or item with part files starts,
+		/// and, if that one is modular, nothing else either, so that it can start. vise: asked for the vise's own.
 		/// </summary>
-		private static bool SpawnBlocked(bool modular)
+		private static bool SpawnBlocked(StashEntry e, bool modular, bool asked, bool vise = false)
 		{
 			PruneInFlight();
+			if (!vise)
+			{
+				StashEntry next = ViseNext();
+				if (next != null && (modular || ViseModular(next) || OptimizerParts.MemoryFor(e) > 0)) return true;
+			}
 			if (_inFlight.Count == 0) return false;
 			if (modular) return true;
-			foreach (SpawnRequest r in _inFlight) if (r.Modular) return true;
+			foreach (SpawnRequest r in _inFlight) if (r.Modular) return asked ? OptimizerParts.MemoryFor(e) > 0 : !InMemory(e);
 			return false;
 		}
 
@@ -258,8 +316,11 @@ namespace StashBoard
 			return false;
 		}
 
-		/// <summary>Starts spawning one stored item; null if it could not be started (its slot shows the error).</summary>
-		private SpawnRequest StartSpawn(StashEntry e, int token, bool allowHeavy = false)
+		/// <summary>
+		/// Starts spawning one stored item; null if it could not be started (its slot shows the error), or waits as an icon.
+		/// later: not started, an icon until the long load is over.
+		/// </summary>
+		private SpawnRequest StartSpawn(StashEntry e, int token, bool allowHeavy = false, bool later = false)
 		{
 			VaultFile vf = null;
 			try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
@@ -297,9 +358,10 @@ namespace StashBoard
 				return null;
 			}
 
-			if (StashBoardPlugin.MBOnCards.Value) NoteItemData(e, vf);
+			if (StashBoardPlugin.MBOnCards.Value) NoteItemData(e);
 
-			// Use icons: a large item waits as a picture until it is pressed; Modular as icons: every Modular Workshop gun does
+			// Use icons: a large item waits as a picture until it is pressed; Modular as icons: every Modular Workshop gun does (ALWAYS),
+			// or every item whose part files ModulWorkshop Optimizer has not read yet (FIRST TIME)
 			if (!allowHeavy && _rules.Icons)
 			{
 				bool whole;
@@ -307,14 +369,21 @@ namespace StashBoard
 				if (WaitsAsIcon(e, vf, out hb, out whole))
 				{
 					_heavyBytes[e.Id] = hb;
-					if (whole) _heavyWhole.Add(e.Id); else _heavyWhole.Remove(e.Id);
+					long parts = OptimizerParts.MemoryFor(e, vf);
+					if (parts > 0) _partsLeft[e.Id] = parts; else _partsLeft.Remove(e.Id);
 					ShowIcon(e);
 					RefreshMbText(e);
 					return null;
 				}
 			}
 
+			if (later)
+			{
+				ShowLater(e);
+				return null;
+			}
 			SpawnRequest req = new SpawnRequest { Entry = e, Token = token, Started = Time.realtimeSinceStartup, Modular = LooksModular(e), Owner = this, File = vf };
+			NoteParts(req);
 			Transform slotT = SlotAnchor(e);
 			req.Anchor = new GameObject("StashBoard_SpawnPoint");
 			req.Anchor.transform.position = slotT.position;
@@ -328,11 +397,12 @@ namespace StashBoard
 			try
 			{
 				ok = VaultSystem.SpawnVaultFile(vf, req.Anchor.transform, true, false, false, out err, new Vector3(0f, 0f, -0.1f),
-					new VaultSystem.ReturnObjectListDelegate(objs => OnSpawned(req, objs)), false, -1);
+					new VaultSystem.ReturnObjectListDelegate(objs => req.Owner.OnSpawned(req, objs)), false, -1);
 			}
 			catch (Exception ex)
 			{
 				err = ex.Message;
+				StashBoardPlugin.Log.LogError("The game's loader could not start " + e.DisplayName + " (" + e.ItemID + "):\n" + ex); // with its stack, always
 			}
 
 			// The game's loader removes parts it cannot spawn from the file it was given: compare.
@@ -368,8 +438,8 @@ namespace StashBoard
 			{
 				SpawnRequest req = running[i];
 				if (req.Done) { running.RemoveAt(i); continue; }
-				if (req.Abandoned) { running.RemoveAt(i); continue; } // given to another board
-				if (Time.realtimeSinceStartup - req.Started < SpawnTimeoutSecs) continue;
+				if (req.Abandoned || req.Owner != this) { running.RemoveAt(i); continue; } // given to another board (TakeOver: that one watches it now)
+				if (Stalled(req) < SpawnTimeoutSecs) continue;
 				req.Abandoned = true;
 				ReleaseShim(req);
 				StashBoardPlugin.Log.LogWarning("Spawning " + req.Entry.DisplayName + " timed out. The data is kept.");
@@ -380,9 +450,9 @@ namespace StashBoard
 		}
 
 		/// <summary>The page was left: items still loading are removed when they arrive (OnSpawned).</summary>
-		private static void Abandon(List<SpawnRequest> running)
+		private void Abandon(List<SpawnRequest> running)
 		{
-			foreach (SpawnRequest req in running) req.Abandoned = true;
+			foreach (SpawnRequest req in running) if (req.Owner == this) req.Abandoned = true;
 			running.Clear();
 		}
 
@@ -424,6 +494,8 @@ namespace StashBoard
 			}
 			if (root == null)
 			{
+				StashBoardPlugin.Log.LogWarning("Spawning " + req.Entry.DisplayName + " (" + req.Entry.ItemID + "): the game's loader finished but gave back no item ("
+					+ (objs != null ? objs.Count : 0) + " object(s)). It is not shown (orange card); the stored data is kept.");
 				SetSlot(req.Entry, SlotState.Error);
 				return;
 			}
@@ -478,7 +550,7 @@ namespace StashBoard
 			Dictionary<string, int> stored = new Dictionary<string, int>();
 			try
 			{
-				foreach (string id in ElementIds(JsonUtility.FromJson<VaultFile>(e.VaultJson)))
+				foreach (string id in StoredIds(e))
 				{
 					int n;
 					stored.TryGetValue(id, out n);
@@ -526,12 +598,8 @@ namespace StashBoard
 
 		private static int StoredObjectCount(StashEntry e)
 		{
-			try
-			{
-				VaultFile vf = JsonUtility.FromJson<VaultFile>(e.VaultJson);
-				return vf != null && vf.Objects != null ? vf.Objects.Count : 0;
-			}
-			catch (Exception) { return 0; }
+			StoredIds(e);
+			return e != null ? e.ObjectCount : 0;
 		}
 
 		/// <summary>A bag's contents, a moment after it was taken out: what did not go into its slots is removed, and anything missing is reported.</summary>
@@ -569,10 +637,9 @@ namespace StashBoard
 			List<string> missing = new List<string>();
 			try
 			{
-				VaultFile stored = JsonUtility.FromJson<VaultFile>(e.VaultJson);
 				VaultFile now = new VaultFile();
 				if (!ScanItem(now, root)) return missing; // cannot check: assume fine
-				missing = ElementIds(stored);
+				missing = new List<string>(StoredIds(e));
 				foreach (string id in ElementIds(now)) missing.Remove(id);
 				if (missing.Count > 0)
 					StashBoardPlugin.Log.LogWarning(e.DisplayName + ": these parts did not come back: " + string.Join(", ", missing.ToArray()) + ". The stored data is kept complete.");

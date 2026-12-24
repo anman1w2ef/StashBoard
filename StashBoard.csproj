@@ -8,7 +8,7 @@
   -->
   <PropertyGroup>
     <H3VRManaged Condition="'$(H3VRManaged)' == ''">F:\SteamLibrary\steamapps\common\H3VR\h3vr_Data\Managed</H3VRManaged>
-    <GaleProfile Condition="'$(GaleProfile)' == ''">$(APPDATA)\com.kesomannen.gale\h3vr\profiles\Test_3</GaleProfile>
+    <GaleProfile Condition="'$(GaleProfile)' == ''">F:\Gale\h3vr\profiles\Test_3</GaleProfile>
     <BepInExCore Condition="'$(BepInExCore)' == ''">$(GaleProfile)\BepInEx\core</BepInExCore>
     <SodaliteDir Condition="'$(SodaliteDir)' == ''">$(GaleProfile)\BepInEx\plugins\nrgill28-Sodalite</SodaliteDir>
   </PropertyGroup>

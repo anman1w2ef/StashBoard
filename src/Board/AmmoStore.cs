@@ -32,12 +32,14 @@ namespace StashBoard
 		/// <summary>Where rounds go: the AMMO tab's set while it is open, else the set this board shows.</summary>
 		private StashGroup RoundsGoTo()
 		{
+			if (_ammoBag != null && AmmoTabOpen()) return BagRounds(); // a bag's speedloader panel: where UNLOAD puts them
 			return AmmoTabOpen() && _ammoGroup != null && Data.Groups.Contains(_ammoGroup) ? _ammoGroup : Group;
 		}
 
 		private bool AmmoTabOpen()
 		{
-			return !IsMini && !_closing && _ammoRoot != null && _ammoRoot.activeInHierarchy;
+			// a bag's panel counts as a small board too (a81 left it out here, so nothing could be put in at its speedloader panel)
+			return (!IsMini || _ammoBag != null) && !_closing && _ammoRoot != null && _ammoRoot.activeInHierarchy;
 		}
 
 		/// <summary>Puts up to n rounds of a kind into the set. Returns how many found a place.</summary>
@@ -80,6 +82,7 @@ namespace StashBoard
 			{
 				SaveSoon();
 				_ammoNext = 0f;
+				MarkRounds(g, k, n - left);
 			}
 			return n - left;
 		}
@@ -129,7 +132,8 @@ namespace StashBoard
 		/// </summary>
 		private int NewStacks(StashGroup g, FVRFireArmRound r, string text, int max, int n)
 		{
-			if (CheckStorable(r) != null) return n;
+			string why;
+			if (CheckStorable(r, out why) != null) return n;
 			Bounds b = ComputeLocalBounds(r.transform);
 			Quaternion lying = OrientForBoard(Quaternion.LookRotation(Vector3.right, Vector3.up), b, null, false); // lying down, pointing right
 			Quaternion standing = Quaternion.AngleAxis(90f, Vector3.forward) * lying; // turned a quarter in the board's plane: pointing up
@@ -203,11 +207,13 @@ namespace StashBoard
 		/// <summary>The first free place on a page, row by row from the top left.</summary>
 		private static bool FirstFree(StashGroup g, StashPage p, int w, int h, out int x, out int y)
 		{
-			PageLayout layout = SetLayout(g); // the set's grid as the board shows it (until 1.3.2-a11 its size unchecked)
+			BagDef bag;
+			PageLayout layout = Bags.LayoutOfPage(p, out bag) ?? SetLayout(g); // the set's grid as the board shows it (until 1.3.2-a11 its size unchecked); a bag's: its compartments
 			for (y = 0; y + h <= layout.Rows; y++)
 				for (x = 0; x + w <= layout.Cols; x++)
 				{
 					if (!layout.IsFree(p, x, y, w, h)) continue;
+					if (bag != null && bag.IsPouchSection(layout.SectionOf(x, y))) continue; // only pouches go into pouch slots
 					bool free = true;
 					// the rest of a stack just taken comes back to its place in a moment
 					foreach (Board b in All)
@@ -248,10 +254,10 @@ namespace StashBoard
 		private static List<RoundRun> RunsOf(FVRFireArmRound r)
 		{
 			List<RoundRun> list = new List<RoundRun>();
-			if (!AddRun(list, r.ObjectWrapper, r.RoundClass, 1)) return null;
+			if (!AddRun(list, ItemState.ObjectOf(r), r.RoundClass, 1)) return null;
 			if (r.ProxyRounds != null)
 				foreach (FVRFireArmRound.ProxyRound p in r.ProxyRounds)
-					if (p != null && !AddRun(list, p.ObjectWrapper, p.Class, 1)) return null;
+					if (p != null && !AddRun(list, ItemState.ObjectOf(r, p), p.Class, 1)) return null;
 			return list;
 		}
 
@@ -455,7 +461,15 @@ namespace StashBoard
 		{
 			if (!AmmoTabOpen()) return false;
 			float m = 0.02f / Mathf.Max(0.01f, _scale), z = lp.z * _scale;
-			if (z < -0.15f || z > 0.10f || lp.x > _miniX1 + m) return false;
+			if (z < -0.15f || z > 0.10f) return false;
+			if (IsBagBoard)
+			{
+				// a bag's speedloader panel (1.4.0-a81): all of it, as above
+				int side = AmmoSideNow;
+				float x = lp.x - SpeedloaderMiddle(side), half = _slW / 2f, inner = SpeedloaderOnly ? m : 0f;
+				return x > -half - (side < 0 ? m : inner) && x < half + (side < 0 ? inner : m) && Mathf.Abs(lp.y) < BagOuterTop() + m;
+			}
+			if (lp.x > _miniX1 + m) return false;
 			if (lp.y > _miniBot && lp.y < _miniTop + m) return lp.x > _miniX0;
 			return lp.y > _panelBot && lp.y <= _miniBot && lp.x > _slotCenter.x - _slotSize / 2f - m; // the slot, right of the table's buttons
 		}
@@ -469,13 +483,19 @@ namespace StashBoard
 		{
 			if (!Loaders.Ready())
 			{
-				Flash(L("Waiting for the mods to finish loading...", "mod の読み込みが終わるのを待っています..."));
+				AmmoSays(L("Waiting for the mods to finish loading...", "mod の読み込みが終わるのを待っています..."));
 				return false;
 			}
-			if (StashBoardPlugin.Store.WriteFailed)
+			if (_ammoBag != null && Bags.WriteFailed)
+			{
+				Bags.Save();
+				AmmoSays(L("bags.json could not be saved (see the log), so nothing was stored.", "bags.json を保存できなかったため、しまっていません（ログを参照）。"));
+				return false;
+			}
+			if (_ammoBag == null && StashBoardPlugin.Store.WriteFailed)
 			{
 				StashBoardPlugin.Store.Save();
-				Flash(L("The stash file could not be saved (see the log), so nothing was stored.", "倉庫ファイルを保存できなかったため、しまっていません（ログを参照）。"));
+				AmmoSays(L("The stash file could not be saved (see the log), so nothing was stored.", "倉庫ファイルを保存できなかったため、しまっていません（ログを参照）。"));
 				return false;
 			}
 			RefreshKinds();
@@ -490,15 +510,15 @@ namespace StashBoard
 			RoundKind k = KindOf(fo.ItemID);
 			if (k == null)
 			{
-				Flash(L("The game does not know this kind of round", "この弾の種類がわかりません"));
+				AmmoSays(L("The game does not know this kind of round", "この弾の種類がわかりません"));
 				return false;
 			}
 			if (StoreRounds(g, k, cls, 1) == 1)
 			{
-				Flash(k.Name + "  ->  " + g.Name);
+				AmmoSays(k.Name + "  ->  " + g.Name, KindShown(k));
 				return true;
 			}
-			Flash(NoRoomIn(g));
+			AmmoSays(NoRoomIn(g));
 			return false;
 		}
 
@@ -510,7 +530,7 @@ namespace StashBoard
 			List<RoundRun> runs = RunsOf(held);
 			if (runs == null)
 			{
-				Flash(L("The game does not know this kind of round", "この弾の種類がわかりません"));
+				AmmoSays(L("The game does not know this kind of round", "この弾の種類がわかりません"));
 				return;
 			}
 			int all = 0, done = 0;
@@ -523,16 +543,19 @@ namespace StashBoard
 			}
 			if (done == 0 && all == 1)
 			{
-				Flash(NoRoomIn(g));
+				AmmoSays(NoRoomIn(g));
 				return;
 			}
 			Vector3 at = held.transform.position;
 			held.gameObject.SetActive(false);
 			Destroy(held.gameObject);
 			foreach (RoundRun r in runs) Scatter(r.Kind, r.Count, at);
-			Flash(done == 0 ? NoRoomIn(g) : StoredText(done, g) + (done < all ? "   " + L("(no room for " + (all - done) + ")", "（" + (all - done) + " 発は入りません）") : ""));
+			AmmoSays(done == 0 ? NoRoomIn(g) : StoredText(done, g) + (done < all ? "   " + FellOut(all - done) : ""), done == all && runs.TrueForAll(r => KindShown(r.Kind)));
 			StashBoardPlugin.Detail("Ammo: " + done + " of " + all + " round(s) let go of at the tab went into " + g.Name + ".");
 		}
+
+		/// <summary>Its row is on the list (the caliber shown): the mark there says it went in.</summary>
+		private bool KindShown(RoundKind k) { return _ammoCal.HasValue && _ammoCal.Value == k.Type; }
 
 		private static string StoredText(int n, StashGroup g)
 		{
@@ -564,7 +587,7 @@ namespace StashBoard
 		{
 			if (_table == null)
 			{
-				Flash(L("This set has no table", "このセットにはテーブルがありません"));
+				AmmoSays(L("This set has no table", "このセットにはテーブルがありません"));
 				return;
 			}
 			if (!RoundsCanGo()) return;
@@ -586,7 +609,7 @@ namespace StashBoard
 			if (unknown > 0) StashBoardPlugin.Log.LogInfo("Unload table: " + unknown + " item(s) with rounds the game does not know were left alone.");
 			if (found.Count == 0)
 			{
-				Flash(L("No rounds on the table", "テーブルの上に弾はありません"));
+				AmmoSays(L("No rounds on the table", "テーブルの上に弾はありません"));
 				return;
 			}
 
@@ -639,7 +662,7 @@ namespace StashBoard
 			}
 			StashBoardPlugin.Log.LogInfo("Unload table: " + done + " of " + total + " round(s) from " + found.Count + " item(s) into " + g.Name
 				+ (done < total ? "; no room for the rest, left as it is" : "") + ".");
-			Flash(done == 0 ? NoRoomIn(g) : StoredText(done, g) + (done < total ? "   " + L("(no room for " + (total - done) + ")", "（" + (total - done) + " 発は入りません）") : ""));
+			AmmoSays(done == 0 ? NoRoomIn(g) : StoredText(done, g) + (done < total ? "   " + L("(no room for " + (total - done) + ")", "（" + (total - done) + " 発は入りません）") : ""));
 		}
 	}
 }

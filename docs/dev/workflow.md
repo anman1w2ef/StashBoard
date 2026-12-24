@@ -54,15 +54,21 @@
      - 前の版からの引き継ぎ
      - 全プロファイルを更新すること
 6. 本人の指示で commit / push とタグ `v1.3.0` を用意します。GitHub のリリース作成と zip の添付は本人がします。
+   - この PC の git には `user.name` / `user.email` が設定されていません（2026-12-07）。これまでと同じ作者にするため、`git -c user.name=anman1w2ef -c user.email=109513535+anman1w2ef@users.noreply.github.com commit ...` で commit します（設定は変えません）。
+   - Claude Code の auto モードが、この commit や push を止めることがあります（1.3.2 公開後の記録の commit）。止められたら、別の方法で通そうとせず、本人にコマンドを渡します。
    - 本人が以前のように GitHub の画面から上げたい場合は、上げるファイルの一覧を渡します。
 7. リリース後の確認：
    - GitHub のタグ・リリースの zip と、手元の zip がバイト単位で一致するか
+     - `gh` は入っていません。`https://api.github.com/repos/anman1w2ef/StashBoard/releases/tags/v<版>` の `assets[].digest`（sha256）と `size` を、手元の zip と比べます（ダウンロードは不要です）。
    - Thunderstore に新しい版が出ているか（一覧の反映には数分〜十数分かかることがあります）
+     - `https://thunderstore.io/api/experimental/package/AnNmann_1w2ef/StashBoard/` の `latest.version_number` で確かめられます。
 8. 本人に、すべての Gale プロファイル（Test_3、V1 など）を新しい版に更新するよう伝えます。
+   - 更新されたかは、`<プロファイル>\BepInEx\plugins\StashBoard\StashBoard.dll` の sha256 を、作業フォルダの `StashBoard-<版>.dll` と比べて確かめます（読むだけ）。
 
 ## そのほか
 
 - **ビルドの方法**：1.2.1 までは Linux の Mono `mcs` で、ゲームの DLL と BepInEx / Harmony / Sodalite のスタブを使ってビルドしていました。1.2.2 からは .NET SDK（Roslyn）で、実物の DLL を参照してビルドします（テスト版 1.3.0-a1 で先に試し、1.2.2 に移しました）。
   - コンパイラが違うので、同じソースでも DLL のバイト列は 1.2.1 と一致しません。
   - 新しい方法で作った DLL は、ゲーム・BepInEx・Harmony の実物の DLL に対して、参照がすべて解決することを確かめてあります（Sodalite はスタブで確認）。手元では実物を参照してビルドするので、コンパイルが通れば参照も合っています。
+- **録画**：本人が渡す録画は、作業フォルダの `videos\` に置きます（2026-12-22 から。それより前に渡された 12-13 からの分も移しました）。
 - **作業フォルダの古い構成**（1.2.x）：`github\`（GitHub の画面から上げるファイル）、`github_release\`、`ja\`、`release_draft\` がありました。git を使うようになったので、今後は不要です。

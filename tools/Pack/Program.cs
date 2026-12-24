@@ -18,7 +18,7 @@ using System.Text.RegularExpressions;
 //                    zip StashBoard-1.3.0.zip
 //          It must equal VersionLabel in src\Plugin.cs, and be Version or Version-<letter><number>.
 // --backup-stash  first copy the saves every profile shares to <work>\stash_backups\<date_time>_<label>テスト前\:
-//                 StashBoard's stash.json, deleted.json and ammo.json, and the SafehouseProgression folder
+//                 StashBoard's stash.json, deleted.json, ammo.json and bags.json, and the SafehouseProgression folder
 //                 (Documents\My Games\H3VR\SafehouseProgressionModeFeat1: its hideouts are saved there for every profile,
 //                 and a test in one profile overwrote another's hideout on 2026-12-07)
 // --no-build      use bin\StashBoard.dll as it is
@@ -166,7 +166,7 @@ internal static class Program
 		string dir = Path.Combine(work, "stash_backups", DateTime.Now.ToString("yyyy-MM-dd_HHmm") + "_" + label + "テスト前");
 		Directory.CreateDirectory(dir);
 		File.Copy(stash, Path.Combine(dir, "stash.json"), true);
-		foreach (string name in new[] { "deleted.json", "ammo.json" })
+		foreach (string name in new[] { "deleted.json", "ammo.json", "bags.json" })
 		{
 			string f = Path.Combine(Path.GetDirectoryName(stash), name);
 			if (File.Exists(f)) File.Copy(f, Path.Combine(dir, name), true);

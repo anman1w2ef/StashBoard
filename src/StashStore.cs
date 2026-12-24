@@ -21,14 +21,14 @@ namespace StashBoard
 
 		public void Load()
 		{
-			Data = _file.Load<StashData>(Parse, true); // a file that cannot be moved aside is written over, as before 1.3.2-a12
+			Data = _file.Load<StashData>(Parse); // a file that can be neither read nor moved aside is left alone (until 1.4.0-a80 it was written over)
 			if (Data == null) Data = new StashData();
 			if (Data.Groups == null) Data.Groups = new List<StashGroup>();
 			if (Data.Pages == null) Data.Pages = new List<StashPage>();
 			if (Data.Groups.Count == 0)
 			{
 				// Version 1 file: its pages become "Set1", plus a few empty sets to choose from.
-				if (File.Exists(_path))
+				if (File.Exists(_path) && !_file.NoWrite)
 				{
 					try { File.Copy(_path, _path + ".v1.bak", true); }
 					catch (Exception) { /* backup is best effort */ }
@@ -286,8 +286,11 @@ namespace StashBoard
 			_file.Poll();
 		}
 
-		/// <summary>The last file write failed (disk full, file locked ...).</summary>
-		public bool WriteFailed { get { return _file.Failed; } }
+		/// <summary>The last file write failed (disk full, file locked ...), or the file is left alone in this session (SaveFile.NoWrite).</summary>
+		public bool WriteFailed { get { return _file.Failed || _file.NoWrite; } }
+
+		/// <summary>Nothing is saved in this session (SaveFile.NoWrite).</summary>
+		public bool NoWrite { get { return _file.NoWrite; } }
 
 		/// <summary>Milliseconds the last file write took in the background; -1 if none yet.</summary>
 		public float LastWriteMs { get { return _file.LastWriteMs; } }

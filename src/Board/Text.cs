@@ -271,6 +271,102 @@ namespace StashBoard
 			if (wNow > maxW) tm.characterSize *= maxW / wNow;
 		}
 
+		// ---------- messages: never cut (the user, a83: a message that ends in ... says nothing) ----------
+
+		private const float LineInk = 74f; // line height of the font at size 64
+
+		/// <summary>
+		/// A message as it fits into maxW (board units): smaller letters first (from baseCs down to minScale of it), then on more lines,
+		/// up to maxLines within maxH (0: any height). cs: the letters' size; fits: false if it is longer than all that (it is whole
+		/// all the same, on as many lines as it takes).
+		/// </summary>
+		private static string FitMessage(TextMesh tm, float baseCs, string text, float maxW, float maxH, float unit, float minScale, int maxLines, out float cs, out int lines, out bool fits)
+		{
+			cs = baseCs;
+			lines = 1;
+			fits = true;
+			if (string.IsNullOrEmpty(text)) return "";
+			List<string> l = null;
+			bool broke;
+			for (int n = 1; n <= maxLines; n++)
+			{
+				float top = maxH > 0f ? Mathf.Min(1f, maxH / (n * LineInk * baseCs * unit)) : 1f;
+				if (top < minScale - 0.001f && n > 1) break; // no room for so many lines
+				for (float s = top; s > minScale - 0.001f; s = s > minScale + 0.001f ? Mathf.Max(minScale, s - 0.05f) : 0f)
+				{
+					l = WrapLines(tm, text, maxW / (baseCs * s * unit), out broke);
+					if (l.Count > n || broke) continue;
+					cs = baseCs * s;
+					lines = l.Count;
+					return string.Join("\n", l.ToArray());
+				}
+			}
+			fits = false;
+			cs = baseCs * minScale;
+			l = WrapLines(tm, text, maxW / (cs * unit), out broke);
+			lines = l.Count;
+			return string.Join("\n", l.ToArray());
+		}
+
+		/// <summary>Broken at spaces, between Japanese letters anywhere (no closing mark starts a line). broke: a word alone was too long and was broken.</summary>
+		private static List<string> WrapLines(TextMesh tm, string text, float maxInk, out bool broke)
+		{
+			broke = false;
+			List<string> l = new List<string>();
+			foreach (string part in text.Split('\n'))
+			{
+				string cur = "", gap = "";
+				int i = 0;
+				while (i < part.Length)
+				{
+					if (part[i] == ' ') { gap += ' '; i++; continue; }
+					int j = i + 1;
+					if (IsWide(part[i]))
+					{
+						if ("（「『".IndexOf(part[i]) >= 0 && j < part.Length) j++;
+					}
+					else while (j < part.Length && part[j] != ' ' && !IsWide(part[j])) j++;
+					while (j < part.Length && "、。，．）」』！？ー…・：".IndexOf(part[j]) >= 0) j++;
+					string word = part.Substring(i, j - i);
+					i = j;
+					if (cur.Length > 0 && Ink(tm, cur + gap + word) > maxInk)
+					{
+						l.Add(cur);
+						cur = "";
+					}
+					if (cur.Length > 0) cur += gap;
+					gap = "";
+					while (cur.Length == 0 && word.Length > 1 && Ink(tm, word) > maxInk)
+					{
+						broke = true;
+						int k = word.Length - 1;
+						while (k > 1 && Ink(tm, word.Substring(0, k)) > maxInk) k--;
+						l.Add(word.Substring(0, k));
+						word = word.Substring(k);
+					}
+					cur += word;
+				}
+				l.Add(cur);
+			}
+			return l;
+		}
+
+		private static bool IsWide(char c) { return c >= '\u2E80'; }
+
+		private static float Ink(TextMesh tm, string s)
+		{
+			float w = InkWidth(tm, s);
+			return w >= 0f ? w : s.Length * 50f;
+		}
+
+		/// <summary>A name in its place: a little smaller if that makes it fit (from baseCs down to minScale of it), else cut.</summary>
+		private static string FitName(TextMesh tm, float baseCs, string full, float maxW, float unit, float minScale)
+		{
+			float w = InkWidth(tm, full) * baseCs * unit, s = w > maxW && w > 0f ? Mathf.Clamp(maxW / w * 0.995f, minScale, 1f) : 1f;
+			if (Mathf.Abs(tm.characterSize - baseCs * s) > 1e-7f) tm.characterSize = baseCs * s;
+			return FitTextToWidth(tm, full, maxW, unit);
+		}
+
 		private static float LineWidth(TextMesh tm, string text, float unit)
 		{
 			if (tm == null || string.IsNullOrEmpty(text)) return 0f;

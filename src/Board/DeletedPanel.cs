@@ -14,6 +14,7 @@ namespace StashBoard
 	/// Remembered: what is dropped on the bin, deleted in TRASH MODE, by CLEAR TABLE, or with a page (here and on SIDE PAGE), and
 	/// what was stored with the vise and could not be loaded (Vise.cs). Not:
 	/// fired casings, what goes with a whole set, and things the game cannot save. Deleting works the same if remembering fails.
+	/// The BAG slot's list (BagList.cs) uses the same cells, texts and taking: its items are DeletedItems with a BagId.
 	/// </summary>
 	public partial class Board
 	{
@@ -22,7 +23,6 @@ namespace StashBoard
 		private TextMesh _delCountText, _delPageText, _delEmptyText;
 		private readonly List<DelCell> _delCells = new List<DelCell>();
 		private readonly Dictionary<Color, Material> _delMats = new Dictionary<Color, Material>();
-		private Material _delIconMat;
 		private int _delPage;
 		private int _delRev = -1;                    // Deleted.Rev as drawn
 		private bool _delJa;
@@ -50,6 +50,15 @@ namespace StashBoard
 
 		// ---------- deleting: remember ----------
 
+		/// <summary>deleted.json could not be written last time: tried again, and said on the top display. True: nothing is deleted now.</summary>
+		private bool DeletedFileBroken()
+		{
+			if (!Deleted.WriteFailed) return false;
+			Deleted.TryAgain();
+			Flash(L("deleted.json could not be saved (see the log), so nothing was deleted", "deleted.json を保存できなかったため、削除していません（ログを参照）"));
+			return true;
+		}
+
 		/// <summary>A stored item, as its data is now (what is shown of it has been read again before).</summary>
 		private void Remember(StashEntry e, DeletedBy by, List<DeletedItem> into)
 		{
@@ -61,6 +70,7 @@ namespace StashBoard
 				it.SetName = Group.Name;
 				it.Page = _pageIndex + 1;
 			}
+			else if (_rules.Kind == PageKind.BagSlot) it.Slot = 1;
 			into.Add(it);
 		}
 
@@ -182,7 +192,19 @@ namespace StashBoard
 			ToParent(_delPageText.gameObject, dr);
 
 			float top = yPage - th / 2f - 0.010f * u;
-			float w = _miniX1 - _miniX0, h = top - _miniBot;
+			_delTrash = false;
+			BuildItemCells(dr, top, _delCells, PressDeleted);
+			_delEmptyText = MakeText("DeletedEmpty", new Vector3((_miniX0 + _miniX1) / 2f, (top + _miniBot) / 2f, -0.003f), 0.0022f * u, TextAnchor.MiddleCenter);
+			_delEmptyText.alignment = TextAlignment.Center;
+			_delEmptyText.color = _pal.Muted;
+			ToParent(_delEmptyText.gameObject, dr);
+			_delRev = -1;
+		}
+
+		/// <summary>The pictures' cells, from top down to the end of the side panel's place (DELETED, and the BAG slot's list).</summary>
+		private void BuildItemCells(Transform dr, float top, List<DelCell> cells, Action<DeletedItem> press)
+		{
+			float u = _ui, w = _miniX1 - _miniX0, h = top - _miniBot;
 			// five side by side; more (smaller) where the panel is low, so that there are at least three rows
 			int cols = 5;
 			while (cols < 8 && Mathf.FloorToInt(h / (w / cols)) < 3) cols++;
@@ -190,32 +212,26 @@ namespace StashBoard
 			int rows = Mathf.Max(1, Mathf.FloorToInt(h / cell));
 			float gap = cell * 0.07f;
 			Vector2 size = new Vector2(cell - gap, cell - gap);
-			_delIconMat = MakeMat(Color.white, QTextShadow);
-			_delCells.Clear();
-			_delTrash = false;
+			Material iconMat = MakeMat(Color.white, QTextShadow);
+			cells.Clear();
 			for (int r = 0; r < rows; r++)
 				for (int c = 0; c < cols; c++)
 				{
 					DelCell dc = new DelCell();
 					Vector3 pos = new Vector3(_miniX0 + (c + 0.5f) * cell, top - (r + 0.5f) * cell, -0.002f);
-					dc.Button = AddButton("", pos, size, () => PressDeleted(dc.Item), 0, dr);
+					dc.Button = AddButton("", pos, size, () => press(dc.Item), 0, dr);
 					dc.Button.Label.characterSize = 0.0017f * u;
 					dc.Button.Label.fontStyle = FontStyle.Normal;
 					dc.Button.Label.alignment = TextAlignment.Center;
 					dc.Button.OnGrip = hand => TakeDeletedPressed(dc.Item, hand, pos);
 					dc.IconMesh = Own(new Mesh());
-					dc.Icon = MakeMeshObject("DeletedIcon", dr, pos + new Vector3(0f, 0f, -0.0015f), dc.IconMesh, _delIconMat);
+					dc.Icon = MakeMeshObject("DeletedIcon", dr, pos + new Vector3(0f, 0f, -0.0015f), dc.IconMesh, iconMat);
 					dc.IconRenderer = dc.Icon.GetComponent<MeshRenderer>();
 					dc.Count = MakeText("DeletedRounds", pos + new Vector3(size.x * 0.44f, -size.y * 0.44f, -0.003f), 0.0018f * u, TextAnchor.LowerRight);
 					dc.Count.fontStyle = FontStyle.Bold;
 					ToParent(dc.Count.gameObject, dr);
-					_delCells.Add(dc);
+					cells.Add(dc);
 				}
-			_delEmptyText = MakeText("DeletedEmpty", new Vector3((_miniX0 + _miniX1) / 2f, top - h / 2f, -0.003f), 0.0022f * u, TextAnchor.MiddleCenter);
-			_delEmptyText.alignment = TextAlignment.Center;
-			_delEmptyText.color = _pal.Muted;
-			ToParent(_delEmptyText.gameObject, dr);
-			_delRev = -1;
 		}
 
 		private int DeletedPages()
@@ -288,7 +304,13 @@ namespace StashBoard
 				foreach (DelCell c in _delCells) c.Button.HoverMat = _trashMode ? _matButtonDanger : _matButtonHover;
 			}
 			if (_delRev != Deleted.Rev || _delJa != Ja || (object)_delPal != (object)_pal || _delUnit != TextUnit()) FillDeleted();
-			foreach (DelCell c in _delCells)
+			PointAtCells(_delCells);
+		}
+
+		/// <summary>The item of the list that is pointed at (or touched) this frame, for the texts.</summary>
+		private void PointAtCells(List<DelCell> cells)
+		{
+			foreach (DelCell c in cells)
 			{
 				if (c.Item == null || !c.Button.Hover || !Usable(c.Button)) continue;
 				_delPointed = c.Item;
@@ -332,7 +354,7 @@ namespace StashBoard
 			c.Button.Normal = DeletedMat(e);
 			float inner = c.Button.Size.x * 0.90f;
 			Sprite sp = SpawnerSprite(e.ItemID);
-			if (busy) c.Button.Label.text = "LOADING";
+			if (busy) c.Button.Label.text = L("Loading...", "読み込み中…");
 			else if (sp != null && sp.texture != null)
 			{
 				SpriteQuad(sp, inner, inner, c.IconMesh);
@@ -383,7 +405,7 @@ namespace StashBoard
 		/// <summary>World point p touches an item of the list.</summary>
 		private bool AtDeleted(Vector3 p)
 		{
-			if (_closing || _delRoot == null || !_delRoot.activeInHierarchy) return false;
+			if (_closing || _delRoot == null || !_delRoot.activeInHierarchy && !BagListShown) return false;
 			BoardButton b = FindTarget(transform.InverseTransformPoint(p), 0.015f * _ui, true);
 			return b != null && b.OnGrip != null;
 		}
@@ -391,7 +413,7 @@ namespace StashBoard
 		/// <summary>An item of the list is pointed at (or touched) this frame.</summary>
 		private bool PointingAtDeleted()
 		{
-			return _delPointed != null && _delPointedFrame >= Time.frameCount - 1 && Deleted.Items.Contains(_delPointed);
+			return _delPointed != null && _delPointedFrame >= Time.frameCount - 1 && StillListed(_delPointed);
 		}
 
 		/// <summary>The texts for the pointed one: top display (title, second line) and nameplate.</summary>
@@ -406,34 +428,44 @@ namespace StashBoard
 			StashEntry e = _delPointed.Item;
 			List<string> miss = ready ? MissingIn(e) : new List<string>();
 			_delMissing = miss.Count > 0;
-			string where = DeletedWhere(_delPointed);
+			string where = _delPointed.BagId != null ? BagWhere(_delPointed) : DeletedWhere(_delPointed);
 			_delTitle = HeaderName(e);
-			_delSub = _delMissing ? MissingText(e.Id, miss) : where + L(".  Grip: into your hand.", "。グリップで手に取ります。");
+			_delSub = _delMissing ? MissingText(e.Id, miss) : where + L(".  Grip: take it.", "。　グリップ：手に取る");
 			_delPlate = TooltipName(e) + "\n" + where + (_delMissing ? MissingLines(miss) : "");
-			if (!_trashMode) return;
+			if (!_trashMode || _delPointed.BagId != null) return;
 			_delTitle = "TRASH MODE";
 			_delSub = L("Pull the trigger to DELETE FOR GOOD:  ", "トリガーで完全に削除：") + NameOf(_delPointed.Item);
-			_delPlate = "DELETE FOR GOOD:  " + _delPlate;
+			_delPlate = L("DELETE FOR GOOD:  ", "完全に削除：  ") + _delPlate;
 		}
 
 		/// <summary>What of an item's data is not installed (for MissingMods).</summary>
 		private static List<string> MissingIn(StashEntry e)
 		{
+			// asked each time the pointer comes to an item: the last answer is kept
+			int known = IM.OD != null ? IM.OD.Count : 0;
+			if (_missingFor != null && ReferenceEquals(_missingFor, e.VaultJson) && _missingKnown == known) return _missingIn;
 			VaultFile vf = null;
 			try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
 			catch (Exception) { }
 			if (vf == null || vf.Objects == null) return new List<string>();
 			List<string> absent = AbsentParts(vf);
 			ModularParts.AddMissing(vf, absent);
+			_missingFor = e.VaultJson;
+			_missingKnown = known;
+			_missingIn = absent;
 			return absent;
 		}
+
+		private static string _missingFor;
+		private static int _missingKnown;
+		private static List<string> _missingIn;
 
 		private static string DeletedWhere(DeletedItem it)
 		{
 			string at = "";
 			if (it.Set > 0)
 				at = L("set " + it.Set + " (" + it.SetName + "), page " + it.Page, "セット " + it.Set + "（" + it.SetName + "）の " + it.Page + " ページ目");
-			else at = L("the AMMO slot", "AMMO のスロット");
+			else at = it.Slot == 1 ? L("the BAG slot", "BAG スロット") : L("the AMMO slot", "AMMO のスロット");
 			string s;
 			switch ((DeletedBy)it.By)
 			{
@@ -455,12 +487,13 @@ namespace StashBoard
 
 		private void TakeDeletedPressed(DeletedItem it, FVRViveHand hand, Vector3 at)
 		{
-			if (it == null || hand == null || hand.CurrentInteractable != null || BeingTaken(it) || !Deleted.Items.Contains(it)) return;
+			if (it == null || hand == null || hand.CurrentInteractable != null || BeingTaken(it) || !StillListed(it)) return;
 			if (!Loaders.Ready())
 			{
 				Flash(L("Waiting for the mods to finish loading...", "mod の読み込みが終わるのを待っています..."));
 				return;
 			}
+			if (BusyLoading(it.Item, hand)) return;
 			it.TakenBy = this;
 			Deleted.Rev++; // drawn as loading
 			StartCoroutine(TakeDeleted(it, hand, at));
@@ -475,6 +508,7 @@ namespace StashBoard
 				it.TakenBy = null;
 				Deleted.Rev++;
 			}
+			DropTakenFromBag();
 		}
 
 		private void TakeDone(DeletedItem it)
@@ -486,7 +520,7 @@ namespace StashBoard
 		private IEnumerator TakeDeleted(DeletedItem it, FVRViveHand hand, Vector3 at)
 		{
 			bool modular = LooksModular(it.Item);
-			while (SpawnBlocked(modular)) yield return null; // not next to another modular gun
+			while (SpawnBlocked(it.Item, modular, true)) yield return null; // not next to another modular gun
 			SpawnRequest req = StartDeletedSpawn(it, hand, at);
 			if (req == null)
 			{
@@ -500,7 +534,7 @@ namespace StashBoard
 				req.Abandoned = true; // removed if it still comes
 				ReleaseShim(req);
 				TakeDone(it);
-				StashBoardPlugin.Log.LogWarning("Deleted items: loading " + it.Item.DisplayName + " timed out; it stays in the list.");
+				StashBoardPlugin.Log.LogWarning(TakeLog(it) + "loading " + it.Item.DisplayName + " timed out; it stays in the list.");
 				Flash(L("Could not load " + NameOf(it.Item), NameOf(it.Item) + " を読み込めませんでした"));
 				yield break;
 			}
@@ -515,7 +549,7 @@ namespace StashBoard
 			catch (Exception) { }
 			if (vf == null || vf.Objects == null || vf.Objects.Count == 0)
 			{
-				StashBoardPlugin.Log.LogWarning("Deleted items: bad data for " + e.DisplayName + "; it stays in the list.");
+				StashBoardPlugin.Log.LogWarning(TakeLog(it) + "bad data for " + e.DisplayName + "; it stays in the list.");
 				Flash(L("Could not load " + NameOf(e), NameOf(e) + " を読み込めませんでした"));
 				return null;
 			}
@@ -526,11 +560,12 @@ namespace StashBoard
 			if (absent.Count > 0)
 			{
 				if (_loggedModMissing.Add("deleted " + e.Id))
-					StashBoardPlugin.Log.LogWarning("Deleted items: " + e.DisplayName + " not loaded, missing mod(s): " + string.Join(", ", MissingMods(absent).ToArray()) + ". It stays in the list.");
+					StashBoardPlugin.Log.LogWarning(TakeLog(it) + e.DisplayName + " not loaded, missing mod(s): " + string.Join(", ", MissingMods(absent).ToArray()) + ". It stays in the list.");
 				Flash(L("Not loaded: mods are missing", "mod が足りないため、読み込めません")); // which: its nameplate says
 				return null;
 			}
 			SpawnRequest req = new SpawnRequest { Entry = e, Started = Time.realtimeSinceStartup, Modular = LooksModular(e), Owner = this, File = vf, Taking = it, Hand = hand };
+			NoteParts(req);
 			req.Anchor = new GameObject("StashBoard_TakeBackPoint");
 			req.Anchor.transform.position = transform.TransformPoint(at) - transform.forward * 0.12f;
 			req.Anchor.transform.rotation = transform.rotation;
@@ -549,7 +584,11 @@ namespace StashBoard
 						if (!starting) OnDeletedSpawned(req);
 					}), false, -1);
 			}
-			catch (Exception ex) { err = ex.Message; }
+			catch (Exception ex)
+			{
+				err = ex.Message;
+				StashBoardPlugin.Log.LogError(TakeLog(it) + "the game's loader could not start " + e.DisplayName + " (" + e.ItemID + "):\n" + ex); // with its stack, always
+			}
 			starting = false;
 			// the game's loader removes parts it cannot spawn from the file it was given: compare
 			if (ElementIds(vf).Count < before) req.Lossy = true;
@@ -560,7 +599,7 @@ namespace StashBoard
 				ReleaseShim(req);
 				if (req.Anchor != null) Destroy(req.Anchor);
 				DestroyAll(req.Objs);
-				StashBoardPlugin.Log.LogWarning("Deleted items: could not load " + e.DisplayName + " (" + e.ItemID + "): " + err + ". It stays in the list.");
+				StashBoardPlugin.Log.LogWarning(TakeLog(it) + "could not load " + e.DisplayName + " (" + e.ItemID + "): " + err + ". It stays in the list.");
 				Flash(L("Could not load " + NameOf(e), NameOf(e) + " を読み込めませんでした"));
 				return null;
 			}
@@ -600,13 +639,14 @@ namespace StashBoard
 				if (o != null && root == null && o.ObjectWrapper != null && o.ObjectWrapper.ItemID == e.ItemID) root = o;
 			if (root == null && objs.Count > 0) root = objs[0];
 			FVRViveHand hand = req.Hand;
+			string stays = it.BagId != null ? L("in the bag", "バッグに") : L("in DELETED", "DELETED に");
 			string no = root == null ? L("Could not load " + NameOf(e), NameOf(e) + " を読み込めませんでした")
-				: req.Lossy ? L("Some parts could not be loaded; it stays in DELETED", "読み込めない部品があるため、DELETED に残しました")
-				: hand == null || hand.CurrentInteractable != null ? L("Your hand is full; it stays in DELETED", "手がふさがっているため、DELETED に残しました")
-				: !Deleted.Items.Contains(it) ? L("It is no longer in DELETED", "DELETED にはもうありません") : null;
+				: req.Lossy ? L("Some parts could not be loaded; it stays " + stays, "読み込めない部品があるため、" + stays + "残しました")
+				: hand == null || hand.CurrentInteractable != null ? L("Your hand is full; it stays " + stays, "手がふさがっているため、" + stays + "残しました")
+				: !StillListed(it) ? L("It is no longer " + stays, stays + "はもうありません") : null;
 			if (no != null)
 			{
-				StashBoardPlugin.Log.LogInfo("Deleted items: " + e.DisplayName + " was not handed over (" + (root == null ? "nothing was loaded" : req.Lossy ? "parts missing" : "hand not free, or no longer in the list") + ").");
+				StashBoardPlugin.Log.LogInfo(TakeLog(it) + e.DisplayName + " was not handed over (" + (root == null ? "nothing was loaded" : req.Lossy ? "parts missing" : "hand not free, or no longer in the list") + ").");
 				DestroyAll(objs);
 				Flash(no);
 				return;
@@ -631,15 +671,16 @@ namespace StashBoard
 					ItemState.RestoreProxies(round, e.Proxies.GetRange(0, palm));
 				}
 			}
-			catch (Exception ex) { StashBoardPlugin.Log.LogWarning("Deleted items: " + e.DisplayName + ": " + ex.Message); }
+			catch (Exception ex) { StashBoardPlugin.Log.LogWarning(TakeLog(it) + e.DisplayName + ": " + ex.Message); }
 			if (missing.Count > 0)
-				Flash(L("Some parts are missing; it also stays in DELETED", "欠けた部品があるため、DELETED にも残しました"));
+				Flash(L("Some parts are missing; it also stays " + stays, "欠けた部品があるため、" + stays + "も残しました"));
+			else if (it.BagId != null) TakenFromBag(it, rest != null ? RestOfStack(e, rest) : null);
 			else if (rest != null) Deleted.Replace(it, RestOfStack(e, rest));
 			else Deleted.Remove(it);
 			try { hand.RetrieveObject(root); }
 			catch (Exception ex) { StashBoardPlugin.Log.LogError("Could not put " + e.DisplayName + " into the hand: " + ex); }
-			StashBoardPlugin.Log.LogInfo("Deleted items: took back " + e.DisplayName + " (" + e.ItemID + ") in " + (Time.realtimeSinceStartup - req.Started).ToString("0.00", CultureInfo.InvariantCulture) + " s"
-				+ (missing.Count > 0 ? ", parts missing: it also stays" : rest != null ? ", " + rest.Count + " round(s) stay" : "") + "; " + Deleted.Items.Count + " / " + Deleted.Max + " kept.");
+			StashBoardPlugin.Log.LogInfo(TakeLog(it) + "took " + e.DisplayName + " (" + e.ItemID + ") in " + (Time.realtimeSinceStartup - req.Started).ToString("0.00", CultureInfo.InvariantCulture) + " s"
+				+ (missing.Count > 0 ? ", parts missing: it also stays" : rest != null ? ", " + rest.Count + " round(s) stay" : "") + "; " + (it.BagId != null ? Bags.CountOf(Bags.Find(it.BagId)) + " item(s) left in the bag." : Deleted.Items.Count + " / " + Deleted.Max + " kept."));
 			if (bag) StartCoroutine(SettleContents(e, root, extras));
 			StartCoroutine(AfterTake(e, root, missing.Count == 0 && !bag));
 		}

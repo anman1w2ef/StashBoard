@@ -19,10 +19,14 @@ namespace StashBoard
 	/// placed it where it was stored. If the mount it was given does not reach that place and another mount of the same
 	/// kind on the same part does, that mount is used. A stored number past the end gets any mount first (so the loader
 	/// does not stop), and the right one by position. Other vault loads (the game's own Vault, scene saves) are left alone.
+	/// When the loader stops with an error on a StashBoard item, the error is caught here (the game would leave its loading
+	/// flag on) and handed to Board.SpawnFailed, with the part of the file it was at (WhereItStopped, for the log).
 	/// </summary>
 	internal static class MountFix
 	{
 		private static FieldInfo _fFile, _fDicGO, _fDicByIndex;
+		private static readonly List<FieldInfo> _fObjs = new List<FieldInfo>(); // the VaultObject(s) the loader is at (for the log)
+		private static readonly List<FieldInfo> _fMade = new List<FieldInfo>(); // everything that holds what the loader made (cleaned up on an error)
 		private static readonly List<object> _stack = new List<object>();
 		private static object _cur;                       // the loader routine of a StashBoard item that is running right now
 		private static FVRFireArmAttachmentMount _given;  // the mount the loader's GetMount just returned ...
@@ -48,6 +52,8 @@ namespace StashBoard
 				if (f.FieldType == typeof(VaultFile) && _fFile == null) _fFile = f;
 				else if (f.FieldType == typeof(Dictionary<GameObject, VaultElement>) && _fDicGO == null) _fDicGO = f;
 				else if (f.FieldType == typeof(Dictionary<int, GameObject>) && _fDicByIndex == null) _fDicByIndex = f;
+				else if (f.FieldType == typeof(VaultObject)) _fObjs.Add(f);
+				if (HoldsMadeObjects(f)) _fMade.Add(f);
 			}
 			if (_fFile == null) throw new Exception("the vault loader routine has no file field");
 			MethodInfo moveNext = it.GetMethod("MoveNext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
@@ -83,17 +89,17 @@ namespace StashBoard
 			try
 			{
 				VaultFile f = _fFile.GetValue(__instance) as VaultFile;
+				// Everything it had made goes. The routine keeps a fresh list per object of the file (a bag's contents are
+				// objects of their own after the bag), so the last list alone missed the bag: it was left loose and empty
+				// on the floor (Kuromi, 1.3.2, 2026-12-09). The lists of the whole file are read too (1.3.3-a11).
 				List<GameObject> objs = new List<GameObject>();
-				try
+				foreach (FieldInfo fi in _fMade)
 				{
-					Dictionary<int, GameObject> byIndex = _fDicByIndex != null ? _fDicByIndex.GetValue(__instance) as Dictionary<int, GameObject> : null;
-					if (byIndex != null) foreach (GameObject g in byIndex.Values) if (g != null && !objs.Contains(g)) objs.Add(g);
-					Dictionary<GameObject, VaultElement> byGo = _fDicGO != null ? _fDicGO.GetValue(__instance) as Dictionary<GameObject, VaultElement> : null;
-					if (byGo != null) foreach (GameObject g in byGo.Keys) if (g != null && !objs.Contains(g)) objs.Add(g);
+					try { AddMade(fi.GetValue(__instance), objs); }
+					catch (Exception) { }
 				}
-				catch (Exception) { }
 				try { GM.IsLoadingVaultFile = false; } catch (Exception) { }
-				Board.SpawnFailed(f, __exception, objs);
+				Board.SpawnFailed(f, __exception, objs, WhereItStopped(__instance, f));
 			}
 			catch (Exception ex)
 			{
@@ -101,6 +107,73 @@ namespace StashBoard
 			}
 			__result = false;
 			return null;
+		}
+
+		/// <summary>A field of the loader routine that holds objects it made: a GameObject or item, or a list, array or table of them.</summary>
+		private static bool HoldsMadeObjects(FieldInfo f)
+		{
+			Type t = f.FieldType;
+			if (f.Name.StartsWith("$", StringComparison.Ordinal) || t.IsValueType) return false; // its foreach enumerators
+			if (IsMadeType(t)) return true;
+			if (t.IsArray) return IsMadeType(t.GetElementType());
+			if (!t.IsGenericType || !typeof(System.Collections.IEnumerable).IsAssignableFrom(t)) return false;
+			foreach (Type a in t.GetGenericArguments()) if (IsMadeType(a)) return true;
+			return false;
+		}
+
+		private static bool IsMadeType(Type t)
+		{
+			return t == typeof(GameObject) || typeof(FVRPhysicalObject).IsAssignableFrom(t);
+		}
+
+		private static void AddMade(object v, List<GameObject> into)
+		{
+			if (v == null) return;
+			GameObject g = v as GameObject;
+			if (g == null)
+			{
+				Component c = v as Component;
+				if (c != null) g = c.gameObject;
+			}
+			if (g != null)
+			{
+				if (!into.Contains(g)) into.Add(g);
+				return;
+			}
+			System.Collections.IDictionary d = v as System.Collections.IDictionary;
+			if (d != null)
+			{
+				foreach (object k in d.Keys) AddMade(k, into);
+				foreach (object x in d.Values) AddMade(x, into);
+				return;
+			}
+			System.Collections.IEnumerable e = v as System.Collections.IEnumerable;
+			if (e != null && !(v is string)) foreach (object x in e) AddMade(x, into);
+		}
+
+		/// <summary>
+		/// For the log: the part of the file the loader was building when it stopped, e.g. "object 2 of 4: ModulGlock17 (+12
+		/// parts)" (a bag's contents are objects of their own after the bag). Null if it cannot be told.
+		/// </summary>
+		private static string WhereItStopped(object routine, VaultFile f)
+		{
+			try
+			{
+				List<string> at = new List<string>();
+				List<VaultObject> seen = new List<VaultObject>();
+				foreach (FieldInfo fi in _fObjs)
+				{
+					VaultObject vo = fi.GetValue(routine) as VaultObject;
+					if (vo == null || seen.Contains(vo)) continue;
+					seen.Add(vo);
+					int n = vo.Elements != null ? vo.Elements.Count : 0;
+					string id = n > 0 && vo.Elements[0] != null ? vo.Elements[0].ObjectID : "?";
+					int i = f != null && f.Objects != null ? f.Objects.IndexOf(vo) : -1;
+					at.Add((i >= 0 ? "object " + (i + 1) + " of " + f.Objects.Count + ": " : "") + id + (n > 1 ? " (+" + (n - 1) + " part(s))" : ""));
+				}
+				return at.Count > 0 ? string.Join(" / ", at.ToArray()) : null;
+			}
+			catch (Exception) { return null; }
 		}
 
 		// ---------- called from the patches below ----------

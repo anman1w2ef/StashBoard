@@ -74,6 +74,11 @@ namespace StashBoard
 			SetSlot(e, d.Lossy || _missingParts.ContainsKey(e.Id) ? SlotState.MissingParts : SlotState.Loaded);
 			RefreshCountText(e);
 			SetCardTextDepth(e, d.FrontZ);
+			if (d.NeedW > 0 && d.FitChecked)
+			{
+				d.FitChecked = false; // there may be room for its size now
+				StartCoroutine(RefitLater(d, 0.5f, true));
+			}
 			if (ItemState.ApplicableParts(e.Parts) > 0) StartCoroutine(ReapplyParts(d)); // a script may have reset a stock when shown again
 			return true;
 		}
@@ -110,7 +115,7 @@ namespace StashBoard
 		}
 
 		/// <summary>
-		/// At most How many pages (pages a set opens on not counted): the one left longest ago goes first.
+		/// At most Pages to keep pages (pages a set opens on not counted): the one left longest ago goes first.
 		/// Not limited by memory: what their items' models take stays loaded anyway; keeping them adds only the items themselves.
 		/// </summary>
 		private void TrimKept()
@@ -152,16 +157,42 @@ namespace StashBoard
 		/// <summary>
 		/// Preload pauses while Windows has less than this much memory left for programs (commit: RAM + page file).
 		/// What crashes the game is running out of that, whoever loaded the data; the pages in range decide how much it loads.
-		/// 1 GB from 1.3.2 (before: 3 GB). What preload itself loaded is not limited (the author's choice, 2026-12-06).
+		/// 2 GB from 1.4.0-a90 (the user, after the crash of a88; 1.3.2: 1 GB, before: 3 GB). What preload itself loaded is not limited (the author's choice, 2026-12-06).
 		/// </summary>
-		private const long PreloadStopBytes = 1L * Perf.OneGB;
+		private const long PreloadStopBytes = 2L * Perf.OneGB;
 
 		private static bool PcMemoryLow()
 		{
 			return Perf.Low(PreloadStopBytes); // unknown: not low
 		}
 
+		/// <summary>It goes on once there is this much again (a little more than where it stopped, or it would stop and go).</summary>
+		private const long PreloadGoOnBytes = 3L * Perf.OneGB;
+
 		private static bool _lowLogged; // "paused: PC memory low" was said (again after it had room)
+
+		/// <summary>
+		/// The PC is running out of memory: preload stands still until there is room again, then goes on where it was (until
+		/// 1.4.0-a94 it ended there, and came back only with another page).
+		/// </summary>
+		private IEnumerator PreloadPause(int token)
+		{
+			_preloadInfo = "paused: PC memory low";
+			_preloadAtLimit = true;
+			LogLowMemory();
+			while (Perf.Low(PreloadGoOnBytes))
+			{
+				float until = Time.unscaledTime + 2f;
+				while (Time.unscaledTime < until)
+				{
+					yield return null;
+					if (token != _preloadToken) yield break;
+				}
+			}
+			_preloadAtLimit = false;
+			if (_lowLogged) StashBoardPlugin.Log.LogInfo("Preload goes on: " + Perf.GB(Perf.CommitFree()) + " of memory left for programs again.");
+			_lowLogged = false;
+		}
 
 		private static void LogLowMemory()
 		{
@@ -177,7 +208,6 @@ namespace StashBoard
 		private int _preloadDone, _preloadTotal;
 		private string _preloadInfo = "";
 
-		/// <summary>PRELOAD: load the models of the items on the set's other pages in the background (one per frame at most).</summary>
 		// what Preload loaded this game session (it stays in memory) and which item types it already did
 		private static long _preloadBytes;
 		private static readonly HashSet<string> _preloadedIds = new HashSet<string>();
@@ -185,6 +215,7 @@ namespace StashBoard
 		private int _preloadPct = -1;       // of what is in range now: loaded ahead (-1 = not known yet)
 		private bool _preloadAtLimit;
 
+		/// <summary>PRELOAD: load the models of the items on the set's other pages in the background (one per frame at most).</summary>
 		private void StartPreload()
 		{
 			if (IsMini) return; // the side panel's small page view leaves preloading to the board
@@ -251,12 +282,10 @@ namespace StashBoard
 			while (PreloadMustWait()) { yield return null; if (token != _preloadToken) yield break; }
 			if (PcMemoryLow())
 			{
-				// the PC is running out of memory: not even worth reading the pages (said once, until it has room again)
-				_preloadInfo = "paused: PC memory low";
-				_preloadAtLimit = true;
+				// not even worth reading the pages
 				_preloadPct = -1;
-				LogLowMemory();
-				yield break;
+				yield return StartCoroutine(PreloadPause(token));
+				if (token != _preloadToken) yield break;
 			}
 			_lowLogged = false;
 			float t0 = Time.realtimeSinceStartup;
@@ -273,18 +302,16 @@ namespace StashBoard
 				foreach (StashEntry e in new List<StashEntry>(p.Entries))
 				{
 					if (token != _preloadToken) yield break;
-					VaultFile vf = null;
-					try { vf = JsonUtility.FromJson<VaultFile>(e.VaultJson); }
-					catch (Exception) { }
+					bool read = !ReferenceEquals(e.IdsFrom, e.VaultJson);
 					long hb;
 					bool whole;
-					if (WaitsAsIcon(e, vf, out hb, out whole)) { heavy++; continue; } // shown as an icon anyway
-					foreach (string id in ElementIds(vf))
+					if (WaitsAsIcon(e, null, out hb, out whole)) { heavy++; continue; } // shown as an icon anyway
+					foreach (string id in StoredIds(e))
 					{
 						if (!seen.Add(id)) continue;
 						if (_preloadedIds.Contains(id)) already++; else ids.Add(id);
 					}
-					if (++parsed % 8 == 0) yield return null;
+					if (read && ++parsed % 8 == 0) yield return null; // (read before: no work)
 				}
 			}
 			_preloadTotal = ids.Count;
@@ -293,13 +320,18 @@ namespace StashBoard
 			if (ids.Count == 0) { _preloadInfo = pages.Count == 0 ? "nothing in range" : "done (already loaded)"; yield break; }
 			_preloadInfo = "loading";
 			long mem0 = Perf.Now();
-			bool overLimit = false;
 			foreach (string id in ids)
 			{
 				// a page being opened, or the vise, goes first
-				while (PreloadMustWait()) { yield return null; if (token != _preloadToken) yield break; }
-				if (token != _preloadToken || !StashBoardPlugin.Preload.Value || _closing) yield break;
-				if (PcMemoryLow()) { overLimit = true; _preloadAtLimit = true; break; }
+				while (true)
+				{
+					while (PreloadMustWait()) { yield return null; if (token != _preloadToken) yield break; }
+					if (token != _preloadToken || !StashBoardPlugin.Preload.Value || _closing) yield break;
+					if (!PcMemoryLow()) break;
+					yield return StartCoroutine(PreloadPause(token));
+					if (token != _preloadToken) yield break;
+					_preloadInfo = "loading";
+				}
 				FVRObject fo;
 				if (IM.OD != null && IM.OD.TryGetValue(id, out fo) && fo != null)
 				{
@@ -318,11 +350,11 @@ namespace StashBoard
 					while (cb != null && !cb.IsCompleted && w < 20f)
 					{
 						yield return null;
-						if (token != _preloadToken) { CountPreload(p0); yield break; }
+						if (token != _preloadToken) { CountPreload(c0, p0); yield break; }
 						w += Time.unscaledDeltaTime;
 						if (note) Perf.Note("preload loading " + id + " (frame " + (++frames) + ")");
 					}
-					CountPreload(p0);
+					CountPreload(c0, p0);
 				}
 				_preloadedIds.Add(id);
 				_preloadDone++;
@@ -334,25 +366,17 @@ namespace StashBoard
 			float secs = Time.realtimeSinceStartup - t0;
 			string where = pages.Count + " page(s) around page " + (center + 1) + " of " + g.Name + (otherSets > 0 ? " and where " + otherSets + " other set(s) open" : "");
 			string total = "; preload total " + (_preloadBytes / Budget.MB) + " MB, PC memory left " + Perf.GB(Perf.CommitFree());
-			if (overLimit)
-			{
-				_preloadInfo = "paused: PC memory low";
-				_lowLogged = true;
-				StashBoardPlugin.Log.LogInfo("Preload paused (PC memory low) at " + _preloadDone + "/" + _preloadTotal + " (" + where + ") after "
-					+ secs.ToString("0.0", CultureInfo.InvariantCulture) + " s" + mem + total + ".");
-				yield break;
-			}
 			_preloadInfo = "done in " + secs.ToString("0.0", CultureInfo.InvariantCulture) + " s" + mem;
 			StashBoardPlugin.Log.LogInfo("Preload: " + _preloadDone + " item type(s) from " + where + (heavy > 0 ? " (" + heavy + " icon item(s) left out)" : "") + " in "
 				+ secs.ToString("0.0", CultureInfo.InvariantCulture) + " s" + mem + total + ".");
 		}
 
-		private static void CountPreload(long p0)
+		private static void CountPreload(float at, long p0)
 		{
 			long p1 = Perf.Now();
 			if (p0 <= 0 || p1 <= 0 || p1 <= p0) return;
 			_preloadBytes += p1 - p0;
-			Budget.Add(p1 - p0);
+			Budget.Add(at, p0);
 		}
 
 		// ---------- waiting for pages and the vise ----------
@@ -366,11 +390,11 @@ namespace StashBoard
 		private const float PreloadSettleSecs = 0.5f;
 		private static float _loadsBusyAt = -100f; // when a page or the vise was last seen loading
 
-		/// <summary>A page (of any open board) or the vise is loading, or was a moment ago: preload waits.</summary>
+		/// <summary>A page (of any open board), the vise or a heavy modular gun is loading, or was a moment ago: preload waits.</summary>
 		private static bool PreloadMustWait()
 		{
 			float now = Time.unscaledTime;
-			if (PageLoadingAnywhere() || ViseLoading()) { _loadsBusyAt = now; return true; }
+			if (PageLoadingAnywhere() || ViseLoading() || LongLoad() != null) { _loadsBusyAt = now; return true; }
 			return now - _loadsBusyAt < PreloadSettleSecs;
 		}
 

@@ -12,7 +12,8 @@ namespace StashBoard
 	/// last thing in a set, and the sets are an empty list in the shell they are put into).
 	/// Nothing has to say which page changed: every field of every item is compared with a copy from when the page's text was
 	/// made. Most of the data is text, and unchanged text is the same string object, so this takes well under a millisecond.
-	/// A field added to StashEntry / PartState / StashPage must be added to Same() and to the lists below; until it is,
+	/// A field added to StashEntry / PartState / StashPage (but not a [NonSerialized] one: it is not in the file; until 1.4.0-a106
+	/// those counted too, and a104 / a105 made the whole stash into text at every save) must be added to Same() and to the lists below; until it is,
 	/// Problem says so and the whole stash is made into text each time, as before 1.3.0 (slower, never wrong).
 	/// Main thread only. The byte arrays are never changed once made, so the writing thread can use them.
 	/// </summary>
@@ -53,7 +54,7 @@ namespace StashBoard
 		{
 			List<string> k = new List<string>(known.Split(' '));
 			foreach (FieldInfo f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-				if (!k.Remove(f.Name)) return t.Name + "." + f.Name + " is not compared";
+				if (!f.IsNotSerialized && !k.Remove(f.Name)) return t.Name + "." + f.Name + " is not compared";
 			return k.Count > 0 ? t.Name + "." + k[0] + " is gone" : null;
 		}
 

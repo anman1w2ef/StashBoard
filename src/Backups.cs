@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 namespace StashBoard
 {
 	/// <summary>
-	/// Copies of the stash files (stash.json, deleted.json, ammo.json, sizes.json) in StashBoard\backups\, made when the game
+	/// Copies of the stash files (stash.json, deleted.json, ammo.json, bags.json, sizes.json) in StashBoard\backups\, made when the game
 	/// starts, before anything is saved. None is made if the files are the same as in the newest copy.
 	/// Kept: the 5 newest, and the newest of each of the 7 newest days; older ones are deleted (only folders named like ours).
 	///
@@ -20,8 +20,8 @@ namespace StashBoard
 	/// </summary>
 	internal static class Backups
 	{
-		public static readonly string[] Files = { "stash.json", "deleted.json", "ammo.json", "sizes.json" };
-		private static readonly string[] Versioned = { "stash.json", "deleted.json", "ammo.json" };
+		public static readonly string[] Files = { "stash.json", "deleted.json", "ammo.json", "bags.json", "sizes.json" };
+		private static readonly string[] Versioned = { "stash.json", "deleted.json", "ammo.json", "bags.json" };
 		private const int KeepLast = 5, KeepDays = 7, KeepNewer = 3;
 		private const string NewerMark = "_from-";
 		private static readonly Regex FolderName = new Regex(@"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(_from-[0-9A-Za-z.\-]+)?$");
@@ -82,7 +82,12 @@ namespace StashBoard
 					long bytes = 0;
 					foreach (string f in present)
 					{
-						File.Copy(Path.Combine(dir, f), Path.Combine(to, f), true);
+						try { SaveFile.CopyPatiently(Path.Combine(dir, f), Path.Combine(to, f)); } // another program may have it open for a moment
+						catch (Exception ex)
+						{
+							StashBoardPlugin.Log.LogWarning("Backup: " + f + " could not be copied: " + ex.Message);
+							continue; // the others still are
+						}
 						bytes += new FileInfo(Path.Combine(to, f)).Length;
 					}
 					LastFolder = to;
@@ -142,7 +147,13 @@ namespace StashBoard
 				if (ea != eb) return false;
 				if (!ea) continue;
 				if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
-				byte[] x = File.ReadAllBytes(a), y = File.ReadAllBytes(b);
+				byte[] x, y;
+				try
+				{
+					x = File.ReadAllBytes(a);
+					y = File.ReadAllBytes(b);
+				}
+				catch (Exception) { return false; } // held by another program: the copy waits for it
 				if (x.Length != y.Length) return false;
 				for (int i = 0; i < x.Length; i++) if (x[i] != y[i]) return false;
 			}

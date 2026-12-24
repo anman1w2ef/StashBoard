@@ -10,7 +10,7 @@ using UnityEngine;
 namespace StashBoard
 {
 	/// <summary>
-	/// The table under the board: its settings per set (OPTIONS > SET OPTIONS > TABLE), building it, keeping it under the board,
+	/// The table under the board: its settings per set (OPTIONS > SETS > TABLE), building it, keeping it under the board,
 	/// and carrying the items lying on it when it moves.
 	/// </summary>
 	public partial class Board
@@ -18,7 +18,7 @@ namespace StashBoard
 		// ---------- table settings ----------
 
 		private const int DefaultTableDepthCm = SetDefaults.TableDepthCm;
-		// Length and depth in cm (also the (?) texts, Help.cs). Up to 1.3.2-a16 the longest was 600 cm; the largest board with
+		// Length and depth in cm (also the help texts, Help.cs). Up to 1.3.2-a16 the longest was 600 cm; the largest board with
 		// AUTO is about 15 m long, so a table set by hand may now be as long.
 		private const int TableLengthMin = 40, TableLengthMax = 2000, TableDepthMin = 20, TableDepthMax = 100;
 		private const float DefaultTableDrop = SetDefaults.TableDrop, DefaultTableForward = SetDefaults.TableForward;
@@ -68,6 +68,25 @@ namespace StashBoard
 				ViseData.Out = _viseOut;
 			}
 			SaveSoon();
+			TellTables(g, false);
+		}
+
+		/// <summary>
+		/// The other boards on this set: their tables as the set says now. Each board has its own copy of the height and distance, and
+		/// before 1.4.0-a81 one that was moved wrote its old ones back. build: the table itself changed (on, length, depth).
+		/// </summary>
+		private void TellTables(StashGroup g, bool build)
+		{
+			foreach (Board b in new List<Board>(All))
+			{
+				if (b == null || b == this || b._closing || b.IsMini || !b._rules.InSet || b._groupRef != g) continue;
+				if (b._dragHand >= 0 && b._dragButton != null && (b._dragButton.Mode == HandleMode.TableHeight || b._dragButton.Mode == HandleMode.TableSlide || IsViseMode(b._dragButton.Mode))) continue; // held there now: that counts
+				b.LoadTableSettings();
+				if (build) b.BuildTable();
+				if (b._modal != ModalKind.Options) continue;
+				if (build) b.ShowOptions(b._optTab);
+				else b.RefreshRows();
+			}
 		}
 
 		/// <summary>Table length of the shown set in cm (0 = as long as the board).</summary>
@@ -439,40 +458,53 @@ namespace StashBoard
 
 		// ---------- OPTIONS: table tab ----------
 
-		private void BuildTableTab(float w, float top)
+		private const float TableSlide = 0.5f; // the sliders of Height and Toward you: 50 cm each way (- and + go on); all the way was too coarse to aim
+
+		private void TableRows(float y)
 		{
 			float u = _ui;
-			Vector2 pm = new Vector2(0.085f * u, OptBtnH * u);
-			float lx = -w / 2f + 0.06f * u;
-			float y = top;
-			StashGroup g = OptSet;
-			RowLabel("Table", lx, y, HelpX * u);
-			bool on = TableEnabledSetting(g);
-			BoardButton tb = DialogButton(on ? "ON" : "OFF", new Vector3(OptValX * u, y, -0.003f), new Vector2(0.405f * u, OptBtnH * u), () =>
+			bool on = TableEnabledSetting(OptSet);
+			SwitchRow("Table", y, on, true, () =>
 			{
 				StashGroup sg = OptSet;
 				sg.TableOn = TableEnabledSetting(sg) ? -1 : 1;
 				SaveSoon();
 				if (sg == Group) BuildTable();
-				ShowOptions(2);
-			}, false);
-			tb.Lit = on;
-			y -= OptRowH * u * 1.25f;
+				TellTables(sg, true);
+				ShowOptions(SetsTab);
+			});
+			y -= RowH * u;
 			BeginRows();
-			OptionRow("Length", lx, y, pm, out _optTblLen, () => StepTableLength(-1), () => StepTableLength(1),
-				() => { OptSet.TableLengthCm = -1; TableSetChanged(OptSet); });
-			y -= OptRowH * u;
-			OptionRow("Depth", lx, y, pm, out _optTblDepth, () => StepTableDepth(-5), () => StepTableDepth(5),
-				() => { OptSet.TableDepthCm = DefaultTableDepthCm; TableSetChanged(OptSet); });
-			y -= OptRowH * u;
-			OptionRow("Height", lx, y, pm, out _optTblDrop, () => StepTableDrop(0.05f), () => StepTableDrop(-0.05f),
-				() => SetTableDrop(OptSet, DefaultTableDrop));
-			y -= OptRowH * u;
-			OptionRow("Toward you", lx, y, pm, out _optTblFwd, () => StepTableOffset(-0.05f), () => StepTableOffset(0.05f),
-				() => SetTableForward(OptSet, DefaultTableForward), "Table toward you");
+			int[] len = TableLengths();
+			NumberRow("Length", y, () => TableLengthSetting(OptSet), v => SetTableLength(Mathf.RoundToInt(v)),
+				v => { int i = 0; while (i < len.Length - 1 && len[i] < v) i++; return i / (float)(len.Length - 1); }, f => len[Mathf.RoundToInt(f * (len.Length - 1))],
+				StepTableLength, v => v > 0f ? Mathf.RoundToInt(v) + " cm" : OptSet == Group && TableLengthSetting(Group) <= 0 ? "AUTO (" + Mathf.RoundToInt(TableWidth() * 100f) + ")" : "AUTO", 0f, false);
+			y -= RowH * u;
+			StepRow("Depth", y, () => Mathf.RoundToInt(TableDepth(OptSet) * 100f), v => { OptSet.TableDepthCm = Mathf.RoundToInt(v); TableSetChanged(OptSet); },
+				TableDepthMin, TableDepthMax, TableDepthMin, TableDepthMax, 5f, v => Mathf.RoundToInt(v) + " cm", DefaultTableDepthCm, false);
+			y -= RowH * u;
+			// + = above the board's bottom edge
+			StepRow("Height", y, () => -SetDrop(OptSet), v => GlideTable(-SetDrop(OptSet), v, h => SetTableDrop(OptSet, -h)), -TableDropMax, -TableDropMin, -TableSlide, TableSlide, 0.01f,
+				v => { int cm = Mathf.RoundToInt(v * 100f); return (cm > 0 ? "+" : "") + cm + " cm"; }, -DefaultTableDrop, true, null, 0.05f);
+			y -= RowH * u;
+			StepRow("Toward you", y, () => SetForward(OptSet), v => GlideTable(SetForward(OptSet), v, f => SetTableForward(OptSet, f)), TableOffsetMin, TableOffsetMax, -TableSlide, TableSlide, 0.01f,
+				v => Mathf.RoundToInt(v * 100f) + " cm", DefaultTableForward, true, "Table toward you", 0.05f);
 			EndRows(!on);
-			_optMsg.text = L("This set only.", "このセットだけの設定です。");
-			UpdateTableTexts();
+		}
+
+		/// <summary>From a to b in short moves: what lies on the table goes with it only if it moves less than half a meter at once (UpdateTablePose).</summary>
+		private static void GlideTable(float a, float b, Action<float> set)
+		{
+			int n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(b - a) / 0.25f));
+			for (int i = 1; i <= n; i++) set(i == n ? b : Mathf.Lerp(a, b, i / (float)n));
+		}
+
+		/// <summary>The lengths on the slider: AUTO (0), then in the steps of - and +.</summary>
+		private static int[] TableLengths()
+		{
+			List<int> l = new List<int> { 0 };
+			for (int cm = TableLengthMin; cm <= TableLengthMax; cm = LengthStep(cm, 1)) l.Add(cm);
+			return l.ToArray();
 		}
 
 		/// <summary>Length / depth of a set changed: save; the shown set's table is made again.</summary>
@@ -484,7 +516,8 @@ namespace StashBoard
 				BuildTable();
 			}
 			else SaveSoon();
-			UpdateTableTexts();
+			TellTables(g, true);
+			RefreshRows();
 		}
 
 		private void SetTableDrop(StashGroup g, float drop)
@@ -501,8 +534,9 @@ namespace StashBoard
 				g.TableHeightSet = true;
 				g.TableHeight = -drop;
 				SaveSoon();
+				TellTables(g, false);
 			}
-			UpdateTableTexts();
+			RefreshRows();
 		}
 
 		private void SetTableForward(StashGroup g, float fwd)
@@ -519,19 +553,9 @@ namespace StashBoard
 				g.TableForwardSet = true;
 				g.TableForward = fwd;
 				SaveSoon();
+				TellTables(g, false);
 			}
-			UpdateTableTexts();
-		}
-
-		private void UpdateTableTexts()
-		{
-			StashGroup g = OptSet;
-			int len = TableLengthSetting(g);
-			if (_optTblLen != null) _optTblLen.text = len > 0 ? len + " cm" : g == Group ? "AUTO (" + Mathf.RoundToInt(TableWidth() * 100f) + " cm)" : "AUTO";
-			if (_optTblDepth != null) _optTblDepth.text = Mathf.RoundToInt(TableDepth(g) * 100f) + " cm";
-			int hCm = -Mathf.RoundToInt(SetDrop(g) * 100f); // + = above the board's bottom edge
-			if (_optTblDrop != null) _optTblDrop.text = (hCm > 0 ? "+" : "") + hCm + " cm";
-			if (_optTblFwd != null) _optTblFwd.text = Mathf.RoundToInt(SetForward(g) * 100f) + " cm";
+			RefreshRows();
 		}
 
 		/// <summary>Length in steps (LengthStep); below TableLengthMin it goes back to AUTO (as long as the board).</summary>
@@ -541,9 +565,13 @@ namespace StashBoard
 			int len = TableLengthSetting(g);
 			if (len <= 0) len = g == Group ? Mathf.RoundToInt(TableWidth() * 10f) * 10 : 100; // from AUTO: its length now, in 10 cm
 			len = LengthStep(len, dir);
-			if (len < TableLengthMin) len = 0;
-			len = Mathf.Min(len, TableLengthMax);
-			g.TableLengthCm = len > 0 ? len : -1; // this set's own (-1 = AUTO)
+			SetTableLength(len < TableLengthMin ? 0 : Mathf.Min(len, TableLengthMax));
+		}
+
+		private void SetTableLength(int cm)
+		{
+			StashGroup g = OptSet;
+			g.TableLengthCm = cm > 0 ? cm : -1; // this set's own (-1 = AUTO)
 			TableSetChanged(g);
 		}
 
@@ -562,25 +590,5 @@ namespace StashBoard
 			return ((len + down - 1) / down - 1) * down;
 		}
 
-		private void StepTableDepth(int dcm)
-		{
-			StashGroup g = OptSet;
-			g.TableDepthCm = Mathf.Clamp(Mathf.RoundToInt(TableDepth(g) * 100f) + dcm, TableDepthMin, TableDepthMax); // this set's own
-			TableSetChanged(g);
-		}
-
-		/// <summary>+ = table farther toward you, - = closer to (or behind) the board.</summary>
-		private void StepTableOffset(float d)
-		{
-			StashGroup g = OptSet;
-			SetTableForward(g, Mathf.Round((SetForward(g) + d) * 100f) / 100f);
-		}
-
-		/// <summary>+ = table higher, - = lower (above the board's bottom edge too).</summary>
-		private void StepTableDrop(float d)
-		{
-			StashGroup g = OptSet;
-			SetTableDrop(g, Mathf.Round((SetDrop(g) + d) * 100f) / 100f);
-		}
 	}
 }

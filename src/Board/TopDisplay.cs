@@ -27,7 +27,7 @@ namespace StashBoard
 			bool pointing = _tooltipEntry != null && _tooltipFrame >= Time.frameCount - 1 && _slots.ContainsKey(_tooltipEntry.Id);
 			if (placing != null && placing.OverBin)
 			{
-				title = "LET GO TO DELETE";
+				title = L("LET GO TO DELETE", "離すと削除");
 				sub = placing.HeadTitle;
 				titleColor = new Color(1f, 0.35f, 0.25f, 1f);
 			}
@@ -36,20 +36,21 @@ namespace StashBoard
 				title = placing.HeadTitle;
 				sub = placing.HeadSub;
 			}
-			else if (_miniBoard != null && _miniBoard._pubFrame >= Time.frameCount - 1)
+			else if (PublishingKid() != null)
 			{
-				// the side panel's small page view: what is held over it / pointed at there
-				title = _miniBoard._pubTitle;
-				sub = _miniBoard._pubSub;
-				titleColor = _miniBoard._pubTitleColor;
-				subColor = _miniBoard._pubSubColor;
+				// the side panel's small page view (or its BAG slot): what is held over it / pointed at there
+				Board m = PublishingKid();
+				title = m._pubTitle;
+				sub = m._pubSub;
+				titleColor = m._pubTitleColor;
+				subColor = m._pubSubColor;
 			}
 			else if (PointingAtDeleted())
 			{
 				DeletedTexts();
 				title = _delTitle;
 				sub = _delSub;
-				if (_trashMode) titleColor = new Color(1f, 0.45f, 0.38f, 1f);
+				if (_trashMode && _delPointed.BagId == null) titleColor = new Color(1f, 0.45f, 0.38f, 1f);
 				else if (_delMissing) subColor = MissingColor;
 			}
 			else if (_trashMode)
@@ -81,7 +82,8 @@ namespace StashBoard
 				{
 					_hdrTitle = HeaderName(e);
 					_hdrSub = e.W + " x " + e.H;
-					if (e.LongCm > 0f) _hdrSub += "   " + Mathf.RoundToInt(e.LongCm * 10f) + " x " + Mathf.RoundToInt(e.ShortCm * 10f) + " mm";
+					if (e.LongCm > 0f) _hdrSub += "   " + RealSize(e.LongCm, e.ShortCm);
+					if (!string.IsNullOrEmpty(e.Caliber)) _hdrSub += "   " + e.Caliber;
 					if (_hdrRounds > 0) _hdrSub += "   " + _hdrRounds + L(_hdrRounds == 1 ? " round" : " rounds", " 発");
 				}
 				title = _hdrTitle;
@@ -93,26 +95,45 @@ namespace StashBoard
 					sub = Host.MissingText(e.Id, miss);
 					subColor = MissingColor;
 				}
+				string need = NeedTextOf(e);
+				if (need != null)
+				{
+					sub = need;
+					subColor = MisfitTextColor;
+				}
 				long hb;
 				if (_away.Contains(e.Id))
 				{
-					sub = L("On another board.  Trigger: bring it here.  Grip: into your hand.", "別のボードにあります。トリガーでこのボードへ、グリップで手に取ります。");
+					sub = L("On another board.  Trigger: bring it here.  Grip: take it.", "別のボードにあります。　トリガー：こちらに移す　グリップ：手に取る");
 					subColor = new Color(0.75f, 0.85f, 1f, 1f);
+				}
+				else if (_iconEntries.Contains(e.Id) && _later.Contains(e.Id))
+				{
+					sub = LaterSub(e);
+					subColor = new Color(0.75f, 0.85f, 1f, 1f);
+				}
+				else if (_iconEntries.Contains(e.Id) && SaysOf(e.Id) == SayBlocked)
+				{
+					sub = BlockedSub();
+					subColor = MinusColor;
+				}
+				else if (_iconEntries.Contains(e.Id) && AskedAgain(e.Id))
+				{
+					sub = _warnedText;
+					subColor = MinusColor;
 				}
 				else if (_iconEntries.Contains(e.Id) && _heavyBytes.TryGetValue(e.Id, out hb))
 				{
-					bool whole = _heavyWhole.Contains(e.Id), ja = Ja;
-					if ((object)_iconSubFor != (object)e.Id || _iconSubBytes != hb || _iconSubWhole != whole || _iconSubJa != ja || _iconSub == null)
+					bool ja = Ja;
+					long parts = OptimizerParts.MemoryFor(e);
+					if ((object)_iconSubFor != (object)e.Id || _iconSubBytes != hb || _iconSubParts != parts || _iconSubJa != ja || _iconSub == null)
 					{
 						_iconSubFor = e.Id;
 						_iconSubBytes = hb;
-						_iconSubWhole = whole;
+						_iconSubParts = parts;
 						_iconSubJa = ja;
-						_iconSub = ja
-							? "未読み込み：" + SmallMB(hb) + " MB" + (whole ? "（アイテム全体）" : "（mod ファイルの大きさ。表示したときにアイテム全体を測ります）")
-								+ "。トリガーで読み込み、グリップで手に取ります。"
-							: "Not loaded: " + SmallMB(hb) + " MB" + (whole ? " (whole item)" : " (its mod files; the whole item is read once shown)")
-								+ ".  Trigger: load it.  Grip: into your hand.";
+						string mb = (hb > 0 ? L("about ", "約 ") + AboutMB(hb) : "") + (parts > 0 ? (hb > 0 ? L(" + ", " ＋ ") : "") + L("about " + AboutMB(parts) + " for its parts", "部品 約 " + AboutMB(parts)) : "");
+						_iconSub = L("Not loaded", "未読み込み") + (mb.Length > 0 ? L(" (" + mb + ")", "（" + mb + "）") : "") + L(".  Trigger: load it.  Grip: take it.", "。　トリガー：読み込む　グリップ：手に取る");
 					}
 					sub = _iconSub;
 					subColor = new Color(0.75f, 0.85f, 1f, 1f);
@@ -122,7 +143,7 @@ namespace StashBoard
 					float lf = LoadingFor(e); // loading: for how long (LoadingMarks.cs)
 					if (lf >= 0f)
 					{
-						sub = LoadingSub(lf);
+						sub = LoadingSub(e, lf);
 						subColor = new Color(0.75f, 0.85f, 1f, 1f);
 					}
 				}
@@ -178,7 +199,7 @@ namespace StashBoard
 				{
 					_fitTitleSrc = title;
 					_fitTitleKey = key;
-					_fitTitle = FitTextToWidth(_headTitle, title, avail, TextUnit());
+					_fitTitle = FitName(_headTitle, 0.0030f * _ui, title, avail, TextUnit(), 0.7f);
 				}
 				title = _fitTitle;
 			}
@@ -194,12 +215,13 @@ namespace StashBoard
 		private int _lineKey;
 
 		/// <summary>
-		/// The top display's lower line: left what is pointed at, right a message or what is on the page. Where both do not fit, a
-		/// message stays whole and the left text gives way, else the left text stays whole (before, they were drawn over each other).
+		/// The top display's lower line: left what is pointed at, right a message or what is on the page. Nothing is cut (the user,
+		/// a83): where both do not fit side by side, smaller letters, then more lines. A message comes first, else the left text; the
+		/// other one gets the room beside it, or is left out.
 		/// </summary>
 		private void FitHeadLine(string info, bool message)
 		{
-			string sub = IsMini ? "" : _headSubFull;
+			string sub = IsMini || _headSub == null ? "" : _headSubFull;
 			float unit = TextUnit();
 			int key = (Mathf.RoundToInt(_headTextW * 2000f) * 7919 + Mathf.RoundToInt(unit * 100000f)) * 2 + (message ? 1 : 0);
 			if (key != _lineKey || sub != _lineSub || info != _lineInfo)
@@ -209,17 +231,59 @@ namespace StashBoard
 				_lineInfo = info;
 				_lineSubFit = sub;
 				_lineInfoFit = info;
+				float cs = 0.0022f * _ui, ci = 0.0020f * _ui; // their usual sizes (Build.cs)
+				if (_headSub != null) _headSub.characterSize = cs;
+				_infoText.characterSize = ci;
+				_infoText.alignment = TextAlignment.Right;
 				float ws = LineWidth(_headSub, sub, unit), wi = LineWidth(_infoText, info, unit), gap = 0.03f * _ui;
-				if (ws > 0f && wi > 0f ? ws + gap + wi > _headTextW : ws + wi > _headTextW)
+				float both = ws > 0f && wi > 0f ? ws + gap + wi : ws + wi;
+				if (both > _headTextW)
 				{
-					float rest = _headTextW - Mathf.Min(message ? wi : ws, _headTextW) - gap;
-					bool room = rest > 0.12f * _headTextW; // else the other one is not shown at all
-					_lineSubFit = message ? (room ? FitTextToWidth(_headSub, sub, rest, unit) : "") : FitTextToWidth(_headSub, sub, _headTextW, unit);
-					_lineInfoFit = !message ? (room ? FitTextToWidth(_infoText, info, rest, unit) : "") : FitTextToWidth(_infoText, info, _headTextW, unit);
+					float s = _headTextW / both * 0.99f;
+					if (s >= 0.8f)
+					{
+						cs *= s;
+						ci *= s;
+					}
+					else if (message) FitBoth(_infoText, ref ci, ref _lineInfoFit, _headSub, ref cs, ref _lineSubFit, gap, unit);
+					else FitBoth(_headSub, ref cs, ref _lineSubFit, _infoText, ref ci, ref _lineInfoFit, gap, unit);
+					if (_headSub != null) _headSub.characterSize = cs;
+					_infoText.characterSize = ci;
 				}
 			}
 			if (!IsMini && _headSub != null && _headSub.text != _lineSubFit) _headSub.text = _lineSubFit;
 			if (_infoText.text != _lineInfoFit) _infoText.text = _lineInfoFit;
+		}
+
+		/// <summary>The first text whole, the second in the room beside it (or not at all).</summary>
+		private void FitBoth(TextMesh a, ref float ca, ref string ta, TextMesh b, ref float cb, ref string tb, float gap, float unit)
+		{
+			float maxH = 0.030f * _ui, baseA = ca; // under the title
+			int lines;
+			bool fits;
+			string second = tb;
+			tb = "";
+			if (a == null) return;
+			string first = ta;
+			if (b != null && second.Length > 0)
+			{
+				// side by side: the second at least 30 % of the width
+				ta = FitMessage(a, baseA, first, _headTextW * 0.7f - gap, maxH, unit, 0.7f, 2, out ca, out lines, out fits);
+				if (fits)
+				{
+					float wide = 0f;
+					foreach (string l in ta.Split('\n')) wide = Mathf.Max(wide, Ink(a, l) * ca * unit);
+					float baseB = cb;
+					string t = FitMessage(b, baseB, second, _headTextW - wide - gap, maxH, unit, 0.7f, 2, out cb, out lines, out fits);
+					if (fits)
+					{
+						tb = t;
+						return;
+					}
+					cb = baseB;
+				}
+			}
+			ta = FitMessage(a, baseA, first, _headTextW, maxH, unit, 0.6f, 3, out ca, out lines, out fits);
 		}
 
 		private void Flash(string text, float secs = 2.5f)
@@ -227,10 +291,12 @@ namespace StashBoard
 			if (Host != this)
 			{
 				Host.Flash(text, secs); // shown on the board's top display
+				Host._flashAmmo = IsAmmoSlot;
 				return;
 			}
 			_flashText = text;
-			_flashUntil = Time.unscaledTime + secs;
+			_flashAmmo = false;
+			_flashUntil = Time.unscaledTime + secs + Mathf.Max(0, text.Length - 40) * (Ja ? 0.08f : 0.04f); // a long one takes longer to read
 		}
 
 		// ---------- right column: how the page came, preload progress ----------
@@ -238,14 +304,18 @@ namespace StashBoard
 		private static readonly Color PreloadedColor = new Color(0.40f, 1f, 0.62f, 1f);
 		private static readonly Color MemoryColor = new Color(0.55f, 0.78f, 1f, 1f);
 
-		/// <summary>A page just opened: say where its items came from (nothing for a page loaded the usual way).</summary>
+		/// <summary>
+		/// A page just opened: say where its items came from (nothing for a page loaded the usual way). Only with DEBUG > Stats panel
+		/// (1.4.0-a95; until then always, on a display that has the item's own line to show).
+		/// </summary>
 		private void FlashSource(int restored, List<StashEntry> toLoad)
 		{
 			int total = restored + toLoad.Count, pre = 0;
 			foreach (StashEntry e in toLoad) if (!string.IsNullOrEmpty(e.ItemID) && _preloadFresh.Contains(e.ItemID)) pre++;
 			string text = "";
 			Color col = Color.white;
-			if (restored > 0) { text = restored == total ? "FROM MEMORY" : "FROM MEMORY  " + restored + "/" + total; col = MemoryColor; }
+			if (!StashBoardPlugin.StatsPanel.Value) { }
+			else if (restored > 0) { text = restored == total ? "FROM MEMORY" : "FROM MEMORY  " + restored + "/" + total; col = MemoryColor; }
 			else if (pre > 0) { text = pre == toLoad.Count ? "PRELOADED" : "PRELOADED  " + pre + "/" + toLoad.Count; col = PreloadedColor; }
 			_srcText = text;   // a page opened before the last one faded: replaced (or cleared)
 			_srcColor = col;
@@ -281,19 +351,24 @@ namespace StashBoard
 		private string _preloadLineShown;
 		private int _preloadLineKey = int.MinValue;
 
-		/// <summary>"PRELOAD 64%": how much of what is in range has been loaded ahead. Nothing while preload is off.</summary>
+		/// <summary>
+		/// "PRELOAD 64%": how much of what is in range has been loaded ahead (only with DEBUG > Stats panel). Always, in orange:
+		/// preload stands still because the PC is running out of memory. Nothing while preload is off.
+		/// </summary>
 		private void UpdatePreloadLine()
 		{
 			if (_headPreload == null) return;
-			int key = !StashBoardPlugin.Preload.Value || _preloadElsewhere ? -2 : (_preloadPct + 2) * 2 + (_preloadAtLimit ? 1 : 0);
+			bool stats = StashBoardPlugin.StatsPanel.Value;
+			int key = !StashBoardPlugin.Preload.Value || _preloadElsewhere || !(stats || _preloadAtLimit) ? -2
+				: (_preloadPct + 2) * 8 + (_preloadAtLimit ? 1 : 0) + (stats ? 2 : 0) + (Ja ? 4 : 0);
 			if (key == _preloadLineKey) return;
 			_preloadLineKey = key;
 			string t;
 			Color c = new Color(0.62f, 0.70f, 0.80f, 1f);
-			if (!StashBoardPlugin.Preload.Value || _preloadElsewhere) t = "";
+			if (key == -2) t = "";
 			else if (_preloadAtLimit)
 			{
-				t = "PRELOAD " + (_preloadPct >= 0 ? _preloadPct + "%  " : "") + "- PC MEMORY LOW";
+				t = (stats ? "PRELOAD " + (_preloadPct >= 0 ? _preloadPct + "%  " : "") + "- " : "") + L("PC MEMORY LOW", "PC のメモリ不足");
 				c = new Color(1f, 0.62f, 0.35f, 1f);
 			}
 			else if (_preloadPct < 0) t = "PRELOAD ...";

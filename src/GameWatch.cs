@@ -58,6 +58,9 @@ namespace StashBoard
 			int ran = gc >= 0 && _gcLast >= 0 && gc > _gcLast ? gc - _gcLast : 0;
 			_gcLast = gc;
 			_gcs += ran;
+			long made = Perf.ScriptsNow();
+			if (_madeLast > 0 && made > _madeLast) Perf.MadeByGame += made - _madeLast;
+			_madeLast = made;
 			if (ms > 50f)
 			{
 				_over50++;
@@ -76,11 +79,15 @@ namespace StashBoard
 			Reset();
 		}
 
+		private static long _madeLast; // the scripts' memory a frame ago
+
 		private static void Reset()
 		{
 			Array.Clear(_bins, 0, Bins);
 			_frames = _over50 = _boardFrames = _gcs = _gcSlow = 0;
 			_gcLast = Perf.GcCount();
+			_madeLast = 0;
+			Perf.MadeByGame = Perf.MadeByBoards = 0;
 			_msSum = 0;
 			_msMax = 0f;
 			_sceneFrom = SceneName();
@@ -130,7 +137,8 @@ namespace StashBoard
 			catch (Exception) { }
 			string frames = fps + " fps (median " + SlowestPart(0.5f) + " ms; 1% of frames " + SlowestPart(0.01f) + " ms or more; max "
 				+ _msMax.ToString("0", ci) + " ms; " + _over50 + " over 50 ms" + hz + "); " + (_gcLast < 0 ? "garbage collections: ?" : _gcs
-				+ " garbage collection(s)" + (_over50 > 0 ? " (" + _gcSlow + " of the " + _over50 + " frames over 50 ms had one)" : ""));
+				+ " garbage collection(s)" + (_over50 > 0 ? " (" + _gcSlow + " of the " + _over50 + " frames over 50 ms had one)" : ""))
+				+ "; " + Perf.MadeText();
 			string sys = Perf.SystemText();
 			string gpu = Gpu();
 			return "Game (" + Every.ToString("0", ci) + " s, " + where + ", " + board + "): " + frames + "; " + Objects()

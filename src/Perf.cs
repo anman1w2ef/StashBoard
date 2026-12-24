@@ -205,6 +205,19 @@ namespace StashBoard
 			try { return GC.CollectionCount(0); } catch (Exception) { return -1; }
 		}
 
+		// What the scripts' memory grew by (new objects: the more, the more often the game stops 0.1 - 0.2 s to clean up): the whole
+		// game, and StashBoard's boards in it. Only counted with Detailed log on; Mono counts whole blocks, so it is about right
+		// over 30 s, not for one frame (1.4.0-a104)
+		public static long MadeByGame, MadeByBoards;
+
+		public static long ScriptsNow() { return GC.GetTotalMemory(false); }
+
+		public static string MadeText()
+		{
+			return "scripts made about " + (MadeByGame / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " MB of new objects, StashBoard's boards "
+				+ (MadeByBoards / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.InvariantCulture) + " MB of it";
+		}
+
 		/// <summary>Memory the whole game uses (private bytes, else working set); -1 if unknown.</summary>
 		public static long ProcessBytes()
 		{
@@ -282,6 +295,37 @@ namespace StashBoard
 		public static void Add(long delta)
 		{
 			if (delta > 0) Used += delta;
+		}
+
+		private static float _t0 = -1f, _t1 = -1f; // the last stretch counted (realtimeSinceStartup), and the memory at its ends
+		private static long _m0, _m1;
+
+		/// <summary>
+		/// What the game took since (time, memory) until now, when something of ours was loading. Two pages loading at the same time see
+		/// the same memory grow: what was counted already is left out (1.4.0-a91; before, 16 GB were counted twice).
+		/// </summary>
+		public static void Add(float since, long mem)
+		{
+			long now = Perf.Now();
+			if (mem <= 0 || now <= 0) return;
+			if (since >= _t1 || _t1 < 0f)
+			{
+				Add(now - mem);
+				_t0 = since;
+				_m0 = mem;
+			}
+			else
+			{
+				Add(now - _m1);
+				if (since < _t0)
+				{
+					Add(_m0 - mem); // it began before that stretch
+					_t0 = since;
+					_m0 = mem;
+				}
+			}
+			_t1 = Time.realtimeSinceStartup;
+			_m1 = now;
 		}
 
 		public static string Text()

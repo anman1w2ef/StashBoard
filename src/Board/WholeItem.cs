@@ -10,6 +10,9 @@ namespace StashBoard
 	/// an attachment, a foregrip) or anything in its slots (a bag's contents) grabs the whole item, its parts cannot be poked (bolt
 	/// releases and the like), and its slots take nothing in and give nothing out. So nothing on it changes while it is stored,
 	/// which the stored data would not follow (a telescoping stock pushed past its end, an item put into a stored bag).
+	/// Nothing can be put into it either (1.4.0-a81, the user): a magazine or clip into a gun, a round into a magazine, a chamber
+	/// or a speedloader, an attachment onto a mount; nor does it go into something held (a stored magazine into a gun that
+	/// touches it). See ClosePlugs.
 	/// </summary>
 	public partial class Board
 	{
@@ -80,6 +83,69 @@ namespace StashBoard
 			_partOfPurgeAt = Mathf.Max(2000, _partOf.Count * 2);
 		}
 
+		// ---------- nothing goes in ----------
+
+		private static int _noColLayer = -2; // -2: not looked up yet
+
+		/// <summary>
+		/// The triggers through which things go together (magazine wells, a magazine's own trigger, mounts, chambers, cylinders ...) go
+		/// to the game's NoCol layer, which touches nothing, while the item is on a board; RestoreLayers puts them back. They stay
+		/// enabled, so the item measures the same. This way the scripts of mods that hook these triggers see nothing either.
+		/// </summary>
+		private static void ClosePlugs(Displayed d)
+		{
+			if (_noColLayer == -2) _noColLayer = LayerMask.NameToLayer("NoCol");
+			if (_noColLayer < 0) return;
+			List<FVRPhysicalObject> objs = new List<FVRPhysicalObject> { d.Obj };
+			try { objs.AddRange(ContentsOf(d.Obj)); }
+			catch (Exception) { /* the item alone */ }
+			HashSet<Collider> made = new HashSet<Collider>(d.MadeTriggers); // solid ones, triggers only while on the board
+			foreach (FVRPhysicalObject o in objs)
+			{
+				if (o == null) continue;
+				o.GetComponentsInChildren<Collider>(true, _bufTrig);
+				foreach (Collider c in _bufTrig)
+				{
+					if (c == null || !c.isTrigger || c.gameObject == d.CardHit || c.gameObject.layer == _noColLayer || made.Contains(c) || !IsPlug(c)) continue;
+					d.MovedLayers.Add(new KeyValuePair<GameObject, int>(c.gameObject, c.gameObject.layer));
+					c.gameObject.layer = _noColLayer;
+				}
+				_bufTrig.Clear();
+			}
+		}
+
+		/// <summary>
+		/// A trigger that is not there for the hand: the game's hand only looks for an FVRInteractiveObject on the trigger's own object
+		/// (FVRViveHand.TestCollider). Of those that have one, the few that take something in.
+		/// </summary>
+		private static bool IsPlug(Collider c)
+		{
+			FVRInteractiveObject io = c.GetComponent<FVRInteractiveObject>();
+			if (io == null) return true;
+			if (io is FVRPhysicalObject) return false;
+			if (io is FVRFireArmChamber || io is RevolverCylinder || io is RevolvingShotgunTrigger || io is FVRFireArmBeltRemovalTrigger
+				|| io is FlintlockPowderHornCap || io is FlintlockFlintHolder || io is GirandoniTrigger || io is BAPInteractable) return true;
+			return c.CompareTag("FVRFireArmReloadTriggerWell") || c.CompareTag("FVRFireArmClipReloadTriggerWell") || c.CompareTag("FVRFireArmMagazineReloadTrigger");
+		}
+
+		/// <summary>
+		/// A round or speedloader (o) touches c: true if one of the two is on a board, and the game must not note it. Their own
+		/// colliders are what the hand takes them by, so those stay as they are (PlugPatches).
+		/// </summary>
+		public static bool NoPlug(FVRPhysicalObject o, Collider c)
+		{
+			if (All.Count == 0) return false;
+			if (OnBoard(o)) return true;
+			return c != null && OnBoard(c.GetComponent<FVRInteractiveObject>());
+		}
+
+		private static bool OnBoard(FVRInteractiveObject io)
+		{
+			if (io == null) return false;
+			FVRPhysicalObject o = io as FVRPhysicalObject;
+			return (o != null && !o.IsHeld && IsShownAnywhere(o)) || ShownItemOfPart(io) != null;
+		}
+
 		/// <summary>A bag on a board (PlayerBackPack opens its slots by itself when in front of you): kept closed.</summary>
 		public static bool KeepBagClosed(FVRPhysicalObject bag)
 		{
@@ -115,6 +181,34 @@ namespace StashBoard
 		{
 			FVRPhysicalObject root = ShownItemOfPart(io);
 			return root != null ? root : io;
+		}
+
+		/// <summary>
+		/// The grab laser's hit (h): on a part of an item on a board (what is in a bag's slots, an attachment), it is moved to that
+		/// whole item: the ray's hit on the item's own colliders, so the game takes the whole item (as a hand does, WholeItemFor).
+		/// False: no hit on the whole item, the laser takes nothing. Before 1.3.3-a12 the laser took the part itself: an item in a
+		/// stored game bag's slot came out while the board still kept it (the user, 2026-12-09).
+		/// </summary>
+		public static bool GrabLaserWholeItem(FVRViveHand hand, ref RaycastHit h)
+		{
+			if (h.collider == null || _partOf.Count == 0) return true;
+			Rigidbody rb = h.collider.attachedRigidbody;
+			FVRInteractiveObject io = rb != null ? rb.GetComponent<FVRInteractiveObject>() : null;
+			if (io == null) io = h.collider.GetComponentInParent<FVRInteractiveObject>();
+			FVRPhysicalObject root = ShownItemOfPart(io);
+			if (root == null || root == io) return true;
+			Ray ray = new Ray(hand.Input.OneEuroPointingPos, hand.Input.OneEuroPointRotation * Vector3.forward);
+			float best = float.MaxValue;
+			bool found = false;
+			RaycastHit t;
+			root.GetComponentsInChildren<Collider>(false, _pointColliders);
+			foreach (Collider c in _pointColliders)
+			{
+				if (c == null || !c.enabled || c.attachedRigidbody == null || c.attachedRigidbody.gameObject != root.gameObject) continue;
+				if (c.Raycast(ray, out t, FarReach) && t.distance < best) { h = t; best = t.distance; found = true; }
+			}
+			_pointColliders.Clear(); // do not keep the item alive through it
+			return found;
 		}
 
 		/// <summary>A poke (bolt release and the like) on an item on a board, or on one of its parts: not done.</summary>

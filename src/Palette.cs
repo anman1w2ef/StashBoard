@@ -15,7 +15,7 @@ namespace StashBoard
 		public Color Tray, Frame, Screen;   // solid parts
 		public Color CellLine;              // empty cell frames
 		public Card Firearm, Ammo, Attachment, Melee, Other;
-		public Card Loading, Error, Missing;
+		public Card Loading, Error, Missing, Misfit; // Misfit: its size changed and there was no room for it (1.4.0-a73)
 		public Color WindowTop, WindowBottom, WindowLine;
 		public Color Accent;                // hover / selected, screen corner marks
 		public Color Button;                // button body
@@ -58,6 +58,7 @@ namespace StashBoard
 			p.Loading = C("#4A4C50", "#2E3033", "#8A8D92");
 			p.Error = C("#7A3E22", "#4A2414", "#C98A63");
 			p.Missing = C("#7A6424", "#4A3C14", "#D1B56A");
+			p.Misfit = C("#8A2A6A", "#551A42", "#E070B8"); // pink: no palette has it, and not the red of TRASH MODE
 			p.WindowTop = Hex("#14181E", 0.95f);
 			p.WindowBottom = Hex("#0C0F13", 0.95f);
 		}

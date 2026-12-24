@@ -120,6 +120,17 @@ namespace StashBoard
 			}
 		}
 
+		/// <summary>Let go = the held rounds join stack te (shown tr): its green frame, and what the head display says.</summary>
+		private void SetMergeTarget(HandState hs, StashEntry te, FVRFireArmRound tr, FVRFireArmRound held, string heldName)
+		{
+			ShowMergeGhost(hs, te);
+			hs.MergeTarget = te;
+			hs.HeadTitle = L("ADD TO STACK", "ここにまとめる");
+			int a = DataCount(te), b = ItemState.StackCount(held), mx = SlotMaxRounds(tr);
+			int over = Mathf.Max(0, a + b - mx);
+			hs.HeadSub = heldName + ":  " + a + " + " + b + " -> " + Mathf.Min(mx, a + b) + " / " + mx + (over > 0 ? "   " + L("(" + over + " fall out)", "（" + over + " 発あふれます）") : "");
+		}
+
 		/// <summary>Green frame on the stack the held round will be added to (no item copy).</summary>
 		private void ShowMergeGhost(HandState hs, StashEntry t)
 		{
@@ -155,39 +166,43 @@ namespace StashBoard
 			FVRFireArmRound tr = td.Obj as FVRFireArmRound;
 			string why;
 			if (tr == null || !CanMergeInto(t, tr, held, out why)) return;
-			int offered = ItemState.StackCount(held);
-			int moved = 0;
-			try
-			{
-				// Fill the slot up to its limit (data); whatever does not fit falls out in front of the stack
-				Vector3 spill = transform.TransformPoint(new Vector3(FootprintCenter(t.X, t.Y, t.W, t.H).x, FootprintCenter(t.X, t.Y, t.W, t.H).y, -0.12f / _scale));
-				List<KeyValuePair<FireArmRoundClass, FVRObject>> all = new List<KeyValuePair<FireArmRoundClass, FVRObject>>();
-				all.Add(new KeyValuePair<FireArmRoundClass, FVRObject>(held.RoundClass, held.ObjectWrapper));
-				if (held.ProxyRounds != null)
-					foreach (FVRFireArmRound.ProxyRound p in held.ProxyRounds)
-						if (p != null && p.ObjectWrapper != null) all.Add(new KeyValuePair<FireArmRoundClass, FVRObject>(p.Class, p.ObjectWrapper));
-				int free = SlotFree(t, tr);
-				foreach (KeyValuePair<FireArmRoundClass, FVRObject> kv in all)
+			if (RulesFileBroken()) return;
+			List<KeyValuePair<FireArmRoundClass, FVRObject>> all = new List<KeyValuePair<FireArmRoundClass, FVRObject>>();
+			all.Add(new KeyValuePair<FireArmRoundClass, FVRObject>(held.RoundClass, ItemState.ObjectOf(held)));
+			if (held.ProxyRounds != null)
+				foreach (FVRFireArmRound.ProxyRound p in held.ProxyRounds)
+					if (p != null) all.Add(new KeyValuePair<FireArmRoundClass, FVRObject>(p.Class, ItemState.ObjectOf(held, p)));
+			foreach (KeyValuePair<FireArmRoundClass, FVRObject> kv in all)
+				if (kv.Value == null)
 				{
-					if (moved < free && kv.Value != null)
-					{
-						AddRoundToEntry(t, tr, kv.Key, kv.Value);
-						moved++;
-					}
-					else ItemState.SpawnLoose(kv.Value, spill + UnityEngine.Random.insideUnitSphere * 0.03f, transform.rotation);
+					Flash(L("The game does not know this kind of round", "この弾の種類がわかりません"));
+					return; // they fall
 				}
-				ItemState.LayProxies(tr, td.OrigScale); // shown shrunk / grown: spaced as at full size
-				Destroy(held.gameObject);
-			}
-			catch (Exception ex)
+			int offered = all.Count;
+			int moved = 0;
+			// Fill the slot up to its limit (data); whatever does not fit falls out in front of the stack. The data has a round before
+			// anything of it is shown, so an error in showing it neither loses nor doubles one.
+			Vector2 sc = FootprintCenter(t.X, t.Y, t.W, t.H);
+			Vector3 spill = transform.TransformPoint(new Vector3(sc.x, sc.y, -0.12f / _scale));
+			int free = SlotFree(t, tr);
+			foreach (KeyValuePair<FireArmRoundClass, FVRObject> kv in all)
 			{
-				StashBoardPlugin.Log.LogError("Could not add the rounds to the stack: " + ex);
-				return;
+				if (moved < free)
+				{
+					moved++;
+					try { AddRoundToEntry(t, tr, kv.Key, kv.Value); }
+					catch (Exception ex) { StashBoardPlugin.Log.LogError("A round added to a stack could not be shown: " + ex); }
+				}
+				else ItemState.SpawnLoose(kv.Value, spill + UnityEngine.Random.insideUnitSphere * 0.03f, transform.rotation);
 			}
+			Destroy(held.gameObject);
+			try { ItemState.LayProxies(tr, td.OrigScale); } // shown shrunk / grown: spaced as at full size
+			catch (Exception ex) { StashBoardPlugin.Log.LogError("The rounds of a stack could not be laid out: " + ex); }
 			SaveSoon();
 			RefreshCountText(t);
 			StartCoroutine(RefitLater(td, 0.1f, false));
-			Flash(NameOf(t) + ":  " + DataCount(t) + (moved < offered ? "  " + L("(" + (offered - moved) + " over)", "（" + (offered - moved) + " 発あふれ）") : ""));
+			// put by hand onto a stack: no message (the user, a31); only when some fell out
+			if (moved < offered) Flash(NameOf(t) + ":  " + DataCount(t) + "  " + FellOut(offered - moved));
 		}
 
 		/// <summary>Called by the round patch when a round is let go: keep a palmed stack together if it goes onto the board.</summary>
@@ -211,7 +226,7 @@ namespace StashBoard
 		/// Where one round goes: the slot under the hand. A stack of the same rounds with room -> target;
 		/// an empty cell -> new stack there (target null, ok true); anything else (full, other item) -> not here (ok false).
 		/// </summary>
-		private bool RoundSlot(Vector3 lp, FireArmRoundType type, out FVRFireArmRound target, out int cx, out int cy)
+		private bool RoundSlot(Vector3 lp, FireArmRoundType type, out FVRFireArmRound target, out int cx, out int cy, bool look = false)
 		{
 			target = null;
 			CellAt(lp, out cx, out cy);
@@ -221,9 +236,96 @@ namespace StashBoard
 			if (!ShownHereOrThere(under, out d)) return false;
 			FVRFireArmRound r = d.Obj as FVRFireArmRound;
 			if (r == null || r.RoundType != type || r.IsSpent || SlotFree(under, r) <= 0) return false;
-			if (!_displayed.ContainsKey(under.Id) && !BringHere(under)) return false; // from another board
+			if (!look && !_displayed.ContainsKey(under.Id) && !BringHere(under)) return false; // from another board
 			target = r;
 			return true;
+		}
+
+		private static readonly Dictionary<string, int> _nextSize = new Dictionary<string, int>(); // round's ItemID -> its cells lying down, w * 100 + h
+
+		/// <summary>
+		/// A magazine (clip, speedloader) held in front of the grid: a frame where B / Y puts its next round (TryUnloadRound), a stack
+		/// with room or free cells (the user, a91). No frame: it would fall.
+		/// </summary>
+		private void UpdateNextRound(HandState hs, FVRViveHand hand, FVRPhysicalObject o)
+		{
+			int x = 0, y = 0, w = 0, h = 0;
+			if (o != null && !(o is FVRFireArmRound) && !(o is MinigunBox) && _rules.RoundButtons && _modal == ModalKind.None && !_loading && hand.CurrentInteractable == o && CanBeEmptied(o))
+			{
+				Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
+				FireArmRoundType type;
+				FireArmRoundClass cls;
+				FVRObject fo;
+				FVRFireArmRound target;
+				if (OverGrid(lp) && !HandAtAmmo(lp) && TopRound(o, out type, out cls, out fo) && fo != null && RoundSlot(lp, type, out target, out x, out y, true))
+				{
+					StashEntry e = target != null ? EntryAtCell(x, y) : null;
+					if (e != null)
+					{
+						x = e.X; y = e.Y; w = e.W; h = e.H;
+					}
+					else if (target == null)
+					{
+						NextRoundCells(fo, out w, out h);
+						x = Mathf.Clamp(x, 0, Mathf.Max(0, _cols - w)); // as StoreRoundAt
+						y = Mathf.Clamp(y, 0, Mathf.Max(0, _rows - h));
+						if (!IsFree(x, y, w, h)) w = h = 0;
+					}
+				}
+			}
+			bool on = w > 0;
+			if (!on)
+			{
+				if (hs.NextRect != null && hs.NextRect.activeSelf) hs.NextRect.SetActive(false);
+				return;
+			}
+			if (hs.NextRect == null)
+			{
+				hs.NextMesh = new Mesh();
+				hs.NextRect = MakeMeshObject("NextRound", transform, Vector3.zero, hs.NextMesh, _matNextRound);
+				hs.NextW = 0;
+			}
+			if (hs.NextW != w || hs.NextH != h)
+			{
+				hs.NextW = w;
+				hs.NextH = h;
+				List<Vector3> v = new List<Vector3>();
+				List<Color> c = new List<Color>();
+				List<int> t = new List<int>();
+				// stronger than the magazine's own place, which often lies under it
+				AddRoundRect(v, c, t, Vector2.zero, w * _cs - _cs * 0.06f, h * _cs - _cs * 0.06f, CardRadius, new Color(0.3f, 1f, 0.45f, 0.34f), new Color(0.3f, 1f, 0.45f, 0.34f), true, Mathf.Min(_cs * 0.06f, 0.011f), new Color(0.85f, 1f, 0.9f, 1f));
+				ApplyMesh(hs.NextMesh, v, c, t);
+			}
+			Vector2 at = FootprintCenter(x, y, w, h);
+			hs.NextRect.transform.localPosition = new Vector3(at.x, at.y, -0.0034f);
+			if (!hs.NextRect.activeSelf) hs.NextRect.SetActive(true);
+		}
+
+		/// <summary>The cells one round takes, as StoreRoundAt lays it. One cell until its model is in memory.</summary>
+		private void NextRoundCells(FVRObject fo, out int w, out int h)
+		{
+			int n;
+			if (!_nextSize.TryGetValue(fo.ItemID, out n))
+			{
+				w = h = 1;
+				if (!ItemData.IsLoaded(fo)) return;
+				try
+				{
+					GameObject go = fo.GetGameObject();
+					FVRFireArmRound r = go != null ? go.GetComponent<FVRFireArmRound>() : null;
+					if (r != null)
+					{
+						Bounds b = ComputeLocalBounds(r.transform);
+						string src;
+						float longCm, shortCm, depth;
+						Footprint(r, b, OrientForBoard(Quaternion.LookRotation(Vector3.right, Vector3.up), b, null, false), out w, out h, out src, out longCm, out shortCm, out depth);
+					}
+				}
+				catch (Exception) { w = h = 1; }
+				_nextSize[fo.ItemID] = n = w * 100 + h;
+			}
+			w = n / 100;
+			h = n % 100;
 		}
 
 		/// <summary>One more round onto a stored stack.</summary>
@@ -262,15 +364,15 @@ namespace StashBoard
 		/// <summary>
 		/// Magazine / clip / speedloader patch: B / Y over the grid moves the top round into the slot under the hand (a stack of the
 		/// same rounds, or a new stack in an empty cell); full stack / other item there: false, so the game ejects the round as usual
-		/// (it falls). In front of the AMMO tab it goes into the tab's set; without room there it stays in. M134 boxes give no rounds.
+		/// (it falls). In front of the AMMO tab it goes into the tab's set (a bag's speedloader panel: the bag); without room there it stays in. M134 boxes give no rounds.
 		/// </summary>
 		public bool TryUnloadRound(FVRPhysicalObject mag, FVRViveHand hand)
 		{
-			if (_closing || !_rules.RoundButtons || _modal != ModalKind.None || mag == null || hand == null) return false;
-			if (!OneRoundPress(hand) || hand.CurrentInteractable != mag) return false;
+			if (_closing || _modal != ModalKind.None || mag == null || hand == null) return false;
+			if (!OneRoundPress(hand) || hand.CurrentInteractable != mag || CoveredFor(hand)) return false; // a bag over this board comes first
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
 			bool ammo = HandAtAmmo(lp);
-			if (!ammo && !OverGrid(lp)) return false;
+			if (!ammo && (!_rules.RoundButtons || !OverGrid(lp))) return false;
 			FireArmRoundType type;
 			FireArmRoundClass cls;
 			FVRObject fo;
@@ -278,7 +380,7 @@ namespace StashBoard
 			if (!CanBeEmptied(mag) || !TopRound(mag, out type, out cls, out fo)) return false;
 			if (ammo)
 			{
-				if (StoreOne(fo, cls)) RemoveTop(mag);
+				if (StoreOne(fo, cls)) ThumbOut(mag);
 				return true;
 			}
 			if (_loading) { Flash(L("Page is loading...", "ページを読み込み中です...")); return true; }
@@ -287,15 +389,22 @@ namespace StashBoard
 			if (!RoundSlot(lp, type, out target, out cx, out cy)) return false;
 			if (target != null)
 			{
-				RemoveTop(mag);
+				ThumbOut(mag);
 				AddToStack(target, cls, fo);
 				return true;
 			}
 			FVRFireArmRound round = ItemState.SpawnLoose(fo, HandPoint(hand) - transform.forward * 0.05f, transform.rotation);
 			if (round == null) return false;
 			if (!StoreRoundAt(round, cx, cy)) { Destroy(round.gameObject); return false; }
-			RemoveTop(mag);
+			ThumbOut(mag);
 			return true;
+		}
+
+		/// <summary>The top round is gone, with the sound the game makes for it (its own eject is skipped; the user, a85).</summary>
+		private static void ThumbOut(FVRPhysicalObject mag)
+		{
+			RemoveTop(mag);
+			EjectSound(mag);
 		}
 
 		/// <summary>
@@ -304,8 +413,8 @@ namespace StashBoard
 		/// </summary>
 		public int TryInsertHeldRound(FVRFireArmRound held, FVRViveHand hand)
 		{
-			if (_closing || !_rules.RoundButtons || _modal != ModalKind.None || held == null || hand == null) return 0;
-			if (!OneRoundPress(hand) || hand.CurrentInteractable != held) return 0;
+			if (_closing || _modal != ModalKind.None || held == null || hand == null) return 0;
+			if (!OneRoundPress(hand) || hand.CurrentInteractable != held || CoveredFor(hand)) return 0;
 			Vector3 lp = transform.InverseTransformPoint(HandPoint(hand));
 			bool ammo = !held.IsSpent && HandAtAmmo(lp);
 			if (ammo && held.ProxyRounds != null && held.ProxyRounds.Count > 0)
@@ -313,18 +422,18 @@ namespace StashBoard
 				FVRFireArmRound.ProxyRound p = held.ProxyRounds[held.ProxyRounds.Count - 1];
 				FireArmRoundClass c;
 				FVRObject f;
-				if (p != null && StoreOne(p.ObjectWrapper, p.Class)) ItemState.TakeProxy(held, out c, out f);
+				if (p != null && StoreOne(ItemState.ObjectOf(held, p), p.Class)) ItemState.TakeProxy(held, out c, out f);
 				return 1;
 			}
 			if (ammo)
 			{
-				if (!StoreOne(held.ObjectWrapper, held.RoundClass)) return 1; // it stays in the hand
+				if (!StoreOne(ItemState.ObjectOf(held), held.RoundClass)) return 1; // it stays in the hand
 				ForgetHeld(hand);
 				held.ForceBreakInteraction();
 				Destroy(held.gameObject);
 				return 2;
 			}
-			if (!OverGrid(lp)) return 0;
+			if (!_rules.RoundButtons || !OverGrid(lp)) return 0;
 			if (_loading) { Flash(L("Page is loading...", "ページを読み込み中です...")); return 1; }
 			if (held.IsSpent) return 0;
 			FVRFireArmRound target;
@@ -342,7 +451,7 @@ namespace StashBoard
 					return 1;
 				}
 				FVRFireArmRound.ProxyRound p = held.ProxyRounds[held.ProxyRounds.Count - 1];
-				FVRFireArmRound round = ItemState.SpawnLoose(p.ObjectWrapper, HandPoint(hand) - transform.forward * 0.05f, transform.rotation);
+				FVRFireArmRound round = ItemState.SpawnLoose(ItemState.ObjectOf(held, p), HandPoint(hand) - transform.forward * 0.05f, transform.rotation);
 				if (round == null) return 0;
 				if (!StoreRoundAt(round, cx, cy)) { Destroy(round.gameObject); return 0; }
 				ItemState.TakeProxy(held, out cls, out fo);
@@ -407,12 +516,7 @@ namespace StashBoard
 				}
 				if (placed) continue;
 				// Could not show it right now: keep it as data, and load it
-				StashEntry e = new StashEntry
-				{
-					Id = Guid.NewGuid().ToString("N"), X = f.X, Y = f.Y, W = f.W, H = f.H, LocalRot = f.LocalRot,
-					ItemID = f.ItemID, DisplayName = f.DisplayName, VaultJson = f.VaultJson, Caliber = f.Caliber,
-					LongCm = f.LongCm, ShortCm = f.ShortCm, Proxies = r.Rounds.GetRange(1, r.Rounds.Count - 1)
-				};
+				StashEntry e = RestOfStack(f, r.Rounds); // its first round can be of another kind than the one taken out (DeletedPanel.cs)
 				r.Page.Entries.Add(e);
 				SaveSoon();
 				StashBoardPlugin.Log.LogWarning("The rest of a stack (" + r.Rounds.Count + " rounds) was kept as data; it is loaded from there.");
@@ -451,20 +555,64 @@ namespace StashBoard
 				else
 				{
 					FVRObject fo = LookupObject(id);
-					name = fo != null && !string.IsNullOrEmpty(fo.DisplayName) ? WithCaliberDot(fo.DisplayName, e.Caliber) : id;
+					name = fo != null && !string.IsNullOrEmpty(fo.DisplayName) ? WithCaliberDot(Plain(fo.DisplayName), e.Caliber) : id;
 				}
 				kinds.Add(new KeyValuePair<string, int>(name, counts[id]));
 			}
 			return kinds;
 		}
 
-		/// <summary>The name on the card: a stack of several kinds says so on a second line ("and 2 others"); no counts.</summary>
+		/// <summary>
+		/// The name on the card. Rounds: only which kind ("FMJ"), as the caliber is on the card's lower row and the whole name was cut
+		/// off before the kind ("5.56x45mm Ca..." for every one of them, until 1.4.0-a94). A stack of several kinds says so on a
+		/// second line ("and 2 others"); no counts.
+		/// </summary>
 		private static string CardName(StashEntry e)
 		{
 			List<KeyValuePair<string, int>> kinds = RoundKinds(e);
-			if (kinds.Count <= 1) return NameOf(e);
+			if (kinds.Count == 0) return NameOf(e);
+			string n = KindOnly(kinds[0].Key, e.Caliber);
 			int more = kinds.Count - 1;
-			return NameOf(e) + "\nand " + more + (more == 1 ? " other" : " others");
+			return more == 0 ? n : n + "\n" + L("and " + more + (more == 1 ? " other" : " others"), "ほか " + more + " 種類");
+		}
+
+		/// <summary>
+		/// A round's name without its caliber: "5.56x45mm Cartridge AP Incendiary" -> "AP Incendiary", "12 Gauge Shell Slug" -> "Slug",
+		/// "Cartridge 44Magnum JHP" -> "JHP", "9x19mm AP 6.3" -> "AP 6.3", "6.8 Rem SPC (Tracer)" -> "Tracer". Any other name whole.
+		/// </summary>
+		private static string KindOnly(string name, string caliber)
+		{
+			foreach (string word in new[] { "Cartridge", "Shell" })
+			{
+				int i = name.IndexOf(word, StringComparison.OrdinalIgnoreCase), end = i + word.Length;
+				if (i < 0 || (i > 0 && char.IsLetterOrDigit(name[i - 1])) || (end < name.Length && char.IsLetterOrDigit(name[end]))) continue;
+				string rest = name.Substring(end).Trim();
+				if (rest.Length == 0) continue;
+				int sp = rest.IndexOf(' ');
+				if (word == "Cartridge" && sp > 0 && IsCaliberWord(rest.Substring(0, sp))) rest = rest.Substring(sp + 1).Trim();
+				return rest;
+			}
+			string cal = (caliber ?? "").Trim();
+			int gap = cal.IndexOf(' ');
+			string first = gap > 0 ? cal.Substring(0, gap) : "";
+			foreach (string c in new[] { cal, IsCaliberWord(first) ? first : "" }) // "7.62x51mm Nato", then "7.62x51mm"
+				if (c.Length > 0 && name.Length > c.Length + 1 && name[c.Length] == ' ' && name.StartsWith(c, StringComparison.OrdinalIgnoreCase))
+				{
+					string rest = name.Substring(c.Length).Trim();
+					if (rest.Length == 0) return name;
+					return rest[0] == '(' && rest.Length > 2 && rest.IndexOf(')') == rest.Length - 1 ? rest.Substring(1, rest.Length - 2).Trim() : rest;
+				}
+			int open = name.LastIndexOf('(');
+			if (open > 0 && name.EndsWith(")") && name.Length - open > 3 && (char.IsDigit(name[0]) || (name[0] == '.' && char.IsDigit(name[1])))) return name.Substring(open + 1, name.Length - open - 2).Trim();
+			return name;
+		}
+
+		/// <summary>"8x50mmR", ".44Magnum", "67mm": a digit first (or after a point), and letters.</summary>
+		private static bool IsCaliberWord(string w)
+		{
+			if (w.Length < 2 || !(char.IsDigit(w[0]) || (w[0] == '.' && char.IsDigit(w[1])))) return false;
+			foreach (char c in w) if (char.IsLetter(c)) return true;
+			return false;
 		}
 
 		/// <summary>The pointer's name window: a stack one line per kind with its count ("9x19mm FMJ   x17"); one round alone, or anything else, its name.</summary>
@@ -487,22 +635,24 @@ namespace StashBoard
 			List<KeyValuePair<string, int>> kinds = RoundKinds(e);
 			if (kinds.Count == 0) return NameOf(e);
 			if (kinds.Count == 1) return kinds[0].Value > 1 ? kinds[0].Key + CountGap + "x" + kinds[0].Value : kinds[0].Key;
-			float k = _headTitle.characterSize * TextUnit();
+			float k = 0.0030f * _ui * TextUnit();
 			string t = "";
 			int shown = 0;
 			for (int i = 0; i < kinds.Count; i++)
 			{
 				string add = (i > 0 ? ", " : "") + kinds[i].Key + " x" + kinds[i].Value;
 				int left = kinds.Count - i - 1;
-				string more = left > 0 ? "  (+" + left + " more)" : "";
+				string more = left > 0 ? MoreKinds(left) : "";
 				float w = InkWidth(_headTitle, t + add + more);
 				if (i > 0 && (w < 0f ? (t + add + more).Length > 60 : w * k > _headTextW)) break;
 				t += add;
 				shown++;
 			}
-			if (shown < kinds.Count) t += "  (+" + (kinds.Count - shown) + " more)";
+			if (shown < kinds.Count) t += MoreKinds(kinds.Count - shown);
 			return t;
 		}
+
+		private static string MoreKinds(int n) { return L("  (+" + n + " more)", "（ほか " + n + " 種類）"); }
 
 		/// <summary>Item names that lost the caliber's decimal point get it back: "46x30mm FMJ" with caliber 4.6x30mm -> "4.6x30mm FMJ".</summary>
 		private static string WithCaliberDot(string name, string cal)
@@ -527,33 +677,64 @@ namespace StashBoard
 			return fo != null && fo.Category == FVRObject.ObjectCategory.Cartridge ? 1 : 0;
 		}
 
-		// ---------- OPTIONS: ammo tab ----------
+		// ---------- OPTIONS > SETS: AMMO ----------
 
-		private void BuildAmmoTab(float w, float top)
+		private static string[] AmmoModeNames { get { return new[] { "H3VR", "EFT LIKE", "ALL " + AmmoStacks.MaxPerSlot }; } }
+
+		private void AmmoModeRow(float y)
+		{
+			ChoiceRow("Rounds per cell", y, AmmoModeNames, Mathf.Clamp(OptSet.AmmoMode, 0, 2), 0, SetAmmoMode);
+		}
+
+		// ---------- OPTIONS > GENERAL > BAGS (1.4.0-a30) ----------
+
+		private const float LauncherSliderEnd = Bags.MaxLauncherSeconds * 1.1f; // the slider's right end: never
+
+		/// <summary>Every bag: the size of the whole panel (the user, a65), how far from the player it comes back (a102), rounds per cell as a set's (a29), and the ammo panel's times (AP2, a38 / a39).</summary>
+		private void BagRows(float y)
 		{
 			float u = _ui;
-			float lx = -w / 2f + 0.06f * u;
-			float y = top;
-			RowLabel("Rounds per cell", lx, y, (-0.07f - 0.095f - 0.012f - OptBtnH * 0.31f) * u);
-			int mode = Mathf.Clamp(OptSet.AmmoMode, 0, 2);
-			string[] names = { "H3VR", "EFT LIKE", "ALL " + AmmoStacks.MaxPerSlot };
-			float bw = 0.19f * u;
-			for (int k = 0; k < 3; k++)
+			// open panels are made again when the bar rests (BagItem.Tick)
+			StepRow("Panel size", y, () => Bags.PanelSize, v => { Data.BagPanelSize = Mathf.RoundToInt(v); Bags.PanelSizeChangedAt = Time.unscaledTime; SaveSoon(); },
+				Bags.MinPanelSize, Bags.MaxPanelSize, Bags.MinPanelSize, Bags.MaxPanelSize, 5f, v => Mathf.RoundToInt(v) + " %", Bags.DefaultPanelSize, true);
+			y -= RowH * u;
+			StepRow("Auto-return distance", y, () => Bags.ReturnDistance, v => { Data.BagReturnDistance = Bags.StepReturnDistance(v); SaveSoon(); },
+				Bags.MinReturnDistance, Bags.MaxReturnDistance, Bags.MinReturnDistance, Bags.MaxReturnDistance, 0.5f,
+				v => v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " m", Bags.DefaultReturnDistance, true);
+			y -= RowH * u;
+			ChoiceRow("Rounds per cell", y, AmmoModeNames, Mathf.Clamp(Bags.AmmoMode, 0, 2), 0, k =>
 			{
-				int mk = k;
-				BoardButton b = DialogButton(names[k], new Vector3((-0.07f + 0.205f * k) * u, y, -0.003f), new Vector2(bw, OptBtnH * u), () => SetAmmoMode(mk), false);
-				b.Lit = mode == k;
-			}
-			_optMsg.text = L("This set only.", "このセットだけの設定です。");
+				StashBoardPlugin.Store.Data.BagAmmoMode = k;
+				SaveSoon();
+				Bags.ApplyAmmoMode();
+				foreach (Board ob in All)
+					if (ob != null && !ob._closing && ob.IsBagBoard)
+						foreach (Displayed d in ob._displayed.Values) if (d.Obj is FVRFireArmRound) ob.RefreshCountText(d.Entry);
+				ShowOptions(GeneralTab);
+			});
+			y -= RowH * u;
+			Func<float, string> sec = v => v.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " s";
+			StepRow("Load time per round", y, () => Bags.LoadSeconds, v => { Data.BagLoadSeconds = Bags.StepLoadSeconds(v); SaveSoon(); }, 0f, Bags.MaxLoadSeconds, 0f, Bags.MaxLoadSeconds, 0.05f, sec, Bags.DefaultLoadSeconds, true);
+			y -= RowH * u;
+			StepRow("Unload time per round", y, () => Bags.UnloadSeconds, v => { Data.BagUnloadSeconds = Bags.StepLoadSeconds(v); SaveSoon(); }, 0f, Bags.MaxLoadSeconds, 0f, Bags.MaxLoadSeconds, 0.05f, sec, Bags.DefaultUnloadSeconds, true);
+			y -= RowH * u;
+			// 0 to 300 s in 5 s steps up to a faint line, and right of that line, a short way to the end, never (the infinity sign): ----------|---|
+			Func<float> get = () => Bags.LauncherSeconds == Bags.LauncherNever ? LauncherSliderEnd : Bags.LauncherSeconds;
+			Func<float, float> round = v => v > Bags.MaxLauncherSeconds + 2.5f ? LauncherSliderEnd : Mathf.Clamp(Mathf.Round(v / 5f) * 5f, 0f, Bags.MaxLauncherSeconds);
+			Action<float> set = v => { Data.BagLauncherSeconds = v > Bags.MaxLauncherSeconds ? Bags.LauncherNever : Mathf.RoundToInt(v); SaveSoon(); };
+			NumberRow("Launcher load time", y, get, set, v => v / LauncherSliderEnd, f => round(f * LauncherSliderEnd),
+				d => set(get() > Bags.MaxLauncherSeconds ? (d < 0 ? Bags.MaxLauncherSeconds : get()) : round(get() + 5f * d)),
+				v => v > Bags.MaxLauncherSeconds ? "\u221E" : Mathf.RoundToInt(v) + " s", Bags.DefaultLauncherSeconds, true, null, Bags.MaxLauncherSeconds / LauncherSliderEnd);
 		}
 
 		private void SetAmmoMode(int mode)
 		{
 			OptSet.AmmoMode = mode;
 			SaveSoon();
-			if (OptSet == Group)
-				foreach (Displayed d in _displayed.Values) if (d.Obj is FVRFireArmRound) RefreshCountText(d.Entry); // stackable or not may change
-			ShowOptions(3);
+			foreach (Board b in new List<Board>(All)) // stackable or not may change; every board that shows it, side panels too
+				if (b != null && !b._closing && b._groupRef == OptSet)
+					foreach (Displayed d in b._displayed.Values) if (d.Obj is FVRFireArmRound) b.RefreshCountText(d.Entry);
+			ShowOptions(SetsTab);
 		}
 	}
 }
